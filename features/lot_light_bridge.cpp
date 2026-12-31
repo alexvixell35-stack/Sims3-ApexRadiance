@@ -6879,40 +6879,58 @@ constexpr size_t kMaxCrowns = 8192;
 
 extern UINT g_curPrims; // (below)
 // Test build: the largest instance index the draw's own triangles use, + 1 (index buffer read once per draw range); -1 unknown
-struct FoliageDrawn { uint64_t draws = 0, partial = 0, phantom = 0, unknown = 0, learned = 0, phantomLearned = 0; int worst = 0; };
+struct FoliageDrawn { uint64_t draws = 0, partial = 0, phantom = 0, unknown = 0, learned = 0, phantomLearned = 0, fewSlots = 0, formulaOff = 0, badScale = 0; int worst = 0; };
 FoliageDrawn g_diagDrawn;
 int g_drawnInstances = -1;
+// The slot is the last byte of an UBYTE4 (the slot itself or 3 x it): the different values are counted, all slots are in the buffer
 int DrawnInstances(IDirect3DDevice9* dev, IDirect3DVertexBuffer9* vb, UINT off, UINT stride, WORD idxOff, BYTE idxType) {
-    static std::unordered_map<uint64_t, int> s_seen;
+    struct Seen { int drawn = -1, capacity = -1; bool same = false; };
+    static std::unordered_map<uint64_t, Seen> s_seen;
     IDirect3DIndexBuffer9* ib = nullptr;
-    if (!g_curDipNum || FAILED(dev->GetIndices(&ib)) || !ib) return -1;
+    if (!g_curDipNum || idxType != D3DDECLTYPE_UBYTE4 || FAILED(dev->GetIndices(&ib)) || !ib) return -1;
     uint64_t key = reinterpret_cast<uintptr_t>(vb);
-    for (uint64_t x : {static_cast<uint64_t>(reinterpret_cast<uintptr_t>(ib)), static_cast<uint64_t>(off), static_cast<uint64_t>(g_curDipBase), static_cast<uint64_t>(g_curDipMin), static_cast<uint64_t>(g_curDipNum), static_cast<uint64_t>(g_diagStart), static_cast<uint64_t>(g_curPrims)}) key = (key ^ x) * 0x100000001B3ull, key ^= key >> 29;
-    if (const auto it = s_seen.find(key); it != s_seen.end()) return ib->Release(), it->second;
-    int result = -1;
-    const UINT n = g_diagType == D3DPT_TRIANGLESTRIP ? g_curPrims + 2 : g_curPrims * 3;
-    D3DINDEXBUFFER_DESC id{};
-    D3DVERTEXBUFFER_DESC vd{};
-    if ((g_diagType == D3DPT_TRIANGLELIST || g_diagType == D3DPT_TRIANGLESTRIP) && n < 400000 && SUCCEEDED(ib->GetDesc(&id)) && SUCCEEDED(vb->GetDesc(&vd))) {
-        const UINT w = id.Format == D3DFMT_INDEX32 ? 4 : 2;
-        const uint64_t v0 = off + static_cast<uint64_t>(g_curDipBase + g_curDipMin) * stride;
-        void *pi = nullptr, *pv = nullptr;
-        if ((static_cast<uint64_t>(g_diagStart) + n) * w <= id.Size && v0 + static_cast<uint64_t>(g_curDipNum) * stride <= vd.Size && SUCCEEDED(ib->Lock(g_diagStart * w, n * w, &pi, D3DLOCK_READONLY)) && pi &&
-            SUCCEEDED(vb->Lock(static_cast<UINT>(v0), g_curDipNum * stride, &pv, D3DLOCK_READONLY)) && pv) {
-            float top = -1.0f;
-            for (UINT i = 0; i < n; i++) {
-                const UINT x = (w == 4 ? static_cast<const uint32_t*>(pi)[i] : static_cast<const uint16_t*>(pi)[i]) - g_curDipMin;
-                float v[4];
-                if (x < g_curDipNum && ReadElement(static_cast<const BYTE*>(pv) + static_cast<size_t>(x) * stride + idxOff, idxType, v)) top = std::max(top, v[3]);
+    for (uint64_t x : {static_cast<uint64_t>(reinterpret_cast<uintptr_t>(ib)), static_cast<uint64_t>(off), static_cast<uint64_t>(g_curDipBase), static_cast<uint64_t>(g_curDipMin), static_cast<uint64_t>(g_curDipNum), static_cast<uint64_t>(g_diagStart), static_cast<uint64_t>(g_curPrims), static_cast<uint64_t>(idxOff), static_cast<uint64_t>(g_diagType)}) key = (key ^ x) * 0x100000001B3ull, key ^= key >> 29;
+    auto it = s_seen.find(key);
+    if (it == s_seen.end()) {
+        Seen s;
+        const UINT n = g_diagType == D3DPT_TRIANGLESTRIP ? g_curPrims + 2 : g_curPrims * 3;
+        D3DINDEXBUFFER_DESC id{};
+        D3DVERTEXBUFFER_DESC vd{};
+        if ((g_diagType == D3DPT_TRIANGLELIST || g_diagType == D3DPT_TRIANGLESTRIP) && n < 400000 && SUCCEEDED(ib->GetDesc(&id)) && SUCCEEDED(vb->GetDesc(&vd))) {
+            const UINT w = id.Format == D3DFMT_INDEX32 ? 4 : 2;
+            const uint64_t v0 = off + static_cast<uint64_t>(g_curDipBase + g_curDipMin) * stride;
+            void *pi = nullptr, *pv = nullptr;
+            if ((static_cast<uint64_t>(g_diagStart) + n) * w <= id.Size && v0 + static_cast<uint64_t>(g_curDipNum) * stride <= vd.Size && SUCCEEDED(ib->Lock(0, 0, &pi, D3DLOCK_READONLY)) && pi &&
+                SUCCEEDED(vb->Lock(static_cast<UINT>(v0), g_curDipNum * stride, &pv, D3DLOCK_READONLY)) && pv) {
+                const auto distinct = [&](UINT from, UINT to) {
+                    bool have[256] = {};
+                    int c = 0;
+                    for (UINT i = from; i < to; i++) {
+                        const UINT x = (w == 4 ? static_cast<const uint32_t*>(pi)[i] : static_cast<const uint16_t*>(pi)[i]) - g_curDipMin;
+                        if (x >= g_curDipNum) continue;
+                        const BYTE slot = static_cast<const BYTE*>(pv)[static_cast<size_t>(x) * stride + idxOff + 3];
+                        if (!have[slot]) have[slot] = true, c++;
+                    }
+                    return c;
+                };
+                const UINT total = id.Size / w;
+                const int drawn = distinct(g_diagStart, g_diagStart + n), capacity = distinct(0, total);
+                if (drawn >= 1 && capacity >= drawn && capacity <= 9) {
+                    s.drawn = drawn, s.capacity = capacity;
+                    s.same = g_diagStart == 0 && static_cast<int>((static_cast<uint64_t>(n) * capacity + total - 1) / total) == drawn;
+                }
+                static int s_noted = 0;
+                if (s_noted < 40) s_noted++, LOG_INFO(std::format("[FoliagePlaces] mesh: type {} start {} prims {} of {} indices, {} vertices, stride {}, slot byte at {}: {} of {} plants drawn", g_diagType, g_diagStart, g_curPrims, total, g_curDipNum, stride, idxOff + 3, drawn, capacity));
             }
-            if (top >= 0.0f && top < 9.0f) result = static_cast<int>(top + 0.5f) + 1;
+            if (pv) vb->Unlock();
+            if (pi) ib->Unlock();
         }
-        if (pv) vb->Unlock();
-        if (pi) ib->Unlock();
+        if (s_seen.size() > 20000) s_seen.clear();
+        it = s_seen.emplace(key, s).first;
     }
     ib->Release();
-    if (s_seen.size() > 20000) s_seen.clear();
-    return s_seen[key] = result;
+    if (it->second.drawn > 0) g_diagDrawn.fewSlots += it->second.capacity < 9, g_diagDrawn.formulaOff += !it->second.same;
+    return it->second.drawn;
 }
 // Instance count and the local box of the current foliage mesh (stream 0, its draw range), read once per mesh
 bool FoliageMeshBox(IDirect3DDevice9* dev, FoliageCrown& out) {
@@ -6922,6 +6940,9 @@ bool FoliageMeshBox(IDirect3DDevice9* dev, FoliageCrown& out) {
     UINT n = MAXD3DDECLLENGTH + 1;
     FenceLayout L;
     bool pos = false, idx = false;
+    bool diagIdx = false;
+    WORD diagOff = 0;
+    BYTE diagType = 0;
     WORD idxOff = 0;
     BYTE idxType = 0;
     if (SUCCEEDED(decl->GetDeclaration(el, &n)))
@@ -6929,6 +6950,7 @@ bool FoliageMeshBox(IDirect3DDevice9* dev, FoliageCrown& out) {
             if (el[i].Stream != 0) continue;
             if (el[i].Usage == D3DDECLUSAGE_POSITION && el[i].UsageIndex == 0) L.posOff = el[i].Offset, L.posType = el[i].Type, pos = true;
             if (el[i].Usage == D3DDECLUSAGE_TEXCOORD && el[i].UsageIndex == 3) idxOff = el[i].Offset, idxType = el[i].Type, idx = true;
+            if (el[i].Usage == D3DDECLUSAGE_TEXCOORD && ((el[i].UsageIndex == 3 && !diagIdx) || (el[i].UsageIndex == 5 && el[i].Type == D3DDECLTYPE_UBYTE4))) diagOff = el[i].Offset, diagType = el[i].Type, diagIdx = true;
         }
     decl->Release();
     if (!pos) return false;
@@ -6962,7 +6984,7 @@ bool FoliageMeshBox(IDirect3DDevice9* dev, FoliageCrown& out) {
         if (p) vb->Unlock();
         it = g_foliageMeshes.emplace(key, c).first;
     }
-    g_drawnInstances = idx ? DrawnInstances(dev, vb, off, stride, idxOff, idxType) : -1;
+    g_drawnInstances = diagIdx ? DrawnInstances(dev, vb, off, stride, diagOff, diagType) : -1;
     if (it->second.ok) {
         g_diagDrawn.draws++;
         if (g_drawnInstances < 0) g_diagDrawn.unknown++;
@@ -7135,8 +7157,8 @@ void CorrectFoliageEye(const float (*c)[4], int count, const FoliageCrown& mesh,
         const auto& s = g_eyeAnchors.stats;
         LOG_INFO(std::format("[FoliagePlaces] {} places, longest list {}; learned {} times, {} entries walked, {} added ({} at a known place with another size, off by at most {:.4f}; {} within half a metre of one), {} times full; "
                              "asked {} times, {} entries walked, {} of the same mesh", g_eyeAnchors.Count(), s.longest, s.learns, s.walked, s.added, s.samePlaceOtherSize, s.worstScale, s.nearby, s.resets, s.asked, s.askWalked, s.askMesh));
-        LOG_INFO(std::format("[FoliagePlaces] foliage draws {}: {} draw fewer plants than the mesh holds ({} plants read that are not drawn, up to {} a draw), {} unknown; places added {}, {} of them of plants not drawn", g_diagDrawn.draws,
-                             g_diagDrawn.partial, g_diagDrawn.phantom, g_diagDrawn.worst, g_diagDrawn.unknown, g_diagDrawn.learned, g_diagDrawn.phantomLearned));
+        LOG_INFO(std::format("[FoliagePlaces] foliage draws {}: {} draw fewer plants than the mesh holds ({} plants read that are not drawn, up to {} a draw), {} unknown, {} of a mesh for fewer than 9, {} where the formula says something else; places added {}, {} of them of plants not drawn; {} sizes not finite", g_diagDrawn.draws,
+                             g_diagDrawn.partial, g_diagDrawn.phantom, g_diagDrawn.worst, g_diagDrawn.unknown, g_diagDrawn.fewSlots, g_diagDrawn.formulaOff, g_diagDrawn.learned, g_diagDrawn.phantomLearned, g_diagDrawn.badScale));
         LOG_INFO(std::format("[FoliagePlaces] known by their bits {} of {}; eye {:.2f} {:.2f} {:.2f}; longest list: {}", s.known, s.learns, eye[0], eye[1], eye[2], g_eyeAnchors.Longest()));
     }
     const uint32_t meshId = FoliageMeshId(mesh);
@@ -7149,6 +7171,7 @@ void CorrectFoliageEye(const float (*c)[4], int count, const FoliageCrown& mesh,
         for (int i = 0; i < count; i++) {
             const float w[3] = {rel[i][0] + eye[0], rel[i][1] + eye[1], rel[i][2] + eye[2]};
             const uint64_t before = g_eyeAnchors.stats.added;
+            g_diagDrawn.badScale += !ApexMath::IsFinite(scales[i]);
             if (ApexMath::IsFinite(w[0] + w[1] + w[2])) g_eyeAnchors.Learn(meshId, scales[i], w);
             if (g_eyeAnchors.stats.added != before) g_diagDrawn.learned++, g_diagDrawn.phantomLearned += g_drawnInstances >= 0 && i >= g_drawnInstances;
         }
