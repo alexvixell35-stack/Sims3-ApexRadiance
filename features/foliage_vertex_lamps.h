@@ -133,11 +133,11 @@ public:
 
     // A place seen while the camera is still (w: world position; mesh: the mesh's id; scale: the instance's)
     void Learn(uint32_t mesh, float scale, const float w[3]) {
-        auto& v = m_cells[Cell(w)];
+        auto& v = m_cells[Cell(w) ^ MeshBits(mesh)];
         for (Anchor& a : v)
             if (a.mesh == mesh && std::fabs(a.scale - scale) < 1e-3f && Dist2(a.pos, w) < 0.05f * 0.05f) return;
         if (m_count >= kMax) m_cells.clear(), m_count = 0;
-        m_cells[Cell(w)].push_back({mesh, scale, {w[0], w[1], w[2]}});
+        m_cells[Cell(w) ^ MeshBits(mesh)].push_back({mesh, scale, {w[0], w[1], w[2]}});
         m_count++;
     }
     // The offset to add to the eye so the n instances (rel: c0, relative to the eye the game used; eye: the eye read) land
@@ -153,7 +153,7 @@ public:
             for (int x = -1; x <= 1; x++)
                 for (int y = -1; y <= 1; y++)
                     for (int z = -1; z <= 1; z++) {
-                        const auto it = m_cells.find(Key(cx + x, cy + y, cz + z));
+                        const auto it = m_cells.find(Key(cx + x, cy + y, cz + z) ^ MeshBits(mesh));
                         if (it == m_cells.end()) continue;
                         for (const Anchor& a : it->second) {
                             if (a.mesh != mesh || std::fabs(a.scale - scales[i]) > 1e-3f) continue;
@@ -194,6 +194,9 @@ private:
         return (static_cast<uint64_t>(static_cast<uint32_t>(x) & 0x1FFFFF) << 42) | (static_cast<uint64_t>(static_cast<uint32_t>(y) & 0x1FFFFF) << 21) |
                (static_cast<uint64_t>(static_cast<uint32_t>(z) & 0x1FFFFF));
     }
+    // A cell's list is kept per mesh, so a dense bed is not walked for every other plant in it. Two meshes can share a list
+    // (the mesh is still compared); one mesh's cells never do, so the places found stay the same.
+    static uint64_t MeshBits(uint32_t mesh) { return mesh * 0x9E3779B97F4A7C15ull; }
     static uint64_t Cell(const float* w) { return Key(CellOf(w[0]), CellOf(w[1]), CellOf(w[2])); }
     std::unordered_map<uint64_t, std::vector<Anchor>> m_cells;
     size_t m_count = 0;
