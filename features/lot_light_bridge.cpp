@@ -1493,6 +1493,7 @@ std::unordered_map<uint64_t, uint8_t> g_fenceBusy; // draw_reads_nowait: busy an
 // mesh boxes by buffer, range and layout (a buffer address can be reused: emptied with the lots and on a world change)
 std::unordered_map<uint64_t, std::array<float, 7>> g_meshBoxes;
 std::atomic<long> g_fenceGroupReads{0}, g_fenceWalls{0};
+UINT g_diagStart = 0, g_diagType = 0;
 UINT g_curDipBase = 0, g_curDipMin = 0, g_curDipNum = 0; // the current DrawIndexedPrimitive's vertex range (0 vertices: DrawPrimitive)
 // The fence walls in a world box
 // (15/10) an 8 m grid of the fence walls, made again only when a group changed (each lot's check walked every group)
@@ -6876,6 +6877,42 @@ std::atomic<long> g_crownCount{0};
 constexpr float kCrownKeep = 250.0f; // m from the camera
 constexpr size_t kMaxCrowns = 8192;
 
+// Test build: the largest instance index the draw's own triangles use, + 1 (index buffer read once per draw range); -1 unknown
+struct FoliageDrawn { uint64_t draws = 0, partial = 0, phantom = 0, unknown = 0, learned = 0, phantomLearned = 0; int worst = 0; };
+FoliageDrawn g_foliageDrawn;
+int g_drawnInstances = -1;
+int DrawnInstances(IDirect3DDevice9* dev, IDirect3DVertexBuffer9* vb, UINT off, UINT stride, WORD idxOff, BYTE idxType) {
+    static std::unordered_map<uint64_t, int> s_seen;
+    IDirect3DIndexBuffer9* ib = nullptr;
+    if (!g_curDipNum || FAILED(dev->GetIndices(&ib)) || !ib) return -1;
+    uint64_t key = reinterpret_cast<uintptr_t>(vb);
+    for (uint64_t x : {static_cast<uint64_t>(reinterpret_cast<uintptr_t>(ib)), static_cast<uint64_t>(off), static_cast<uint64_t>(g_curDipBase), static_cast<uint64_t>(g_curDipMin), static_cast<uint64_t>(g_curDipNum), static_cast<uint64_t>(g_diagStart), static_cast<uint64_t>(g_curPrims)}) key = (key ^ x) * 0x100000001B3ull, key ^= key >> 29;
+    if (const auto it = s_seen.find(key); it != s_seen.end()) return ib->Release(), it->second;
+    int result = -1;
+    const UINT n = g_diagType == D3DPT_TRIANGLESTRIP ? g_curPrims + 2 : g_curPrims * 3;
+    D3DINDEXBUFFER_DESC id{};
+    D3DVERTEXBUFFER_DESC vd{};
+    if ((g_diagType == D3DPT_TRIANGLELIST || g_diagType == D3DPT_TRIANGLESTRIP) && n < 400000 && SUCCEEDED(ib->GetDesc(&id)) && SUCCEEDED(vb->GetDesc(&vd))) {
+        const UINT w = id.Format == D3DFMT_INDEX32 ? 4 : 2;
+        const uint64_t v0 = off + static_cast<uint64_t>(g_curDipBase + g_curDipMin) * stride;
+        void *pi = nullptr, *pv = nullptr;
+        if ((static_cast<uint64_t>(g_diagStart) + n) * w <= id.Size && v0 + static_cast<uint64_t>(g_curDipNum) * stride <= vd.Size && SUCCEEDED(ib->Lock(g_diagStart * w, n * w, &pi, D3DLOCK_READONLY)) && pi &&
+            SUCCEEDED(vb->Lock(static_cast<UINT>(v0), g_curDipNum * stride, &pv, D3DLOCK_READONLY)) && pv) {
+            float top = -1.0f;
+            for (UINT i = 0; i < n; i++) {
+                const UINT x = (w == 4 ? static_cast<const uint32_t*>(pi)[i] : static_cast<const uint16_t*>(pi)[i]) - g_curDipMin;
+                float v[4];
+                if (x < g_curDipNum && ReadElement(static_cast<const BYTE*>(pv) + static_cast<size_t>(x) * stride + idxOff, idxType, v)) top = std::max(top, v[3]);
+            }
+            if (top >= 0.0f && top < 9.0f) result = static_cast<int>(top + 0.5f) + 1;
+        }
+        if (pv) vb->Unlock();
+        if (pi) ib->Unlock();
+    }
+    ib->Release();
+    if (s_seen.size() > 20000) s_seen.clear();
+    return s_seen[key] = result;
+}
 // Instance count and the local box of the current foliage mesh (stream 0, its draw range), read once per mesh
 bool FoliageMeshBox(IDirect3DDevice9* dev, FoliageCrown& out) {
     IDirect3DVertexDeclaration9* decl = nullptr;
@@ -6923,6 +6960,12 @@ bool FoliageMeshBox(IDirect3DDevice9* dev, FoliageCrown& out) {
         }
         if (p) vb->Unlock();
         it = g_foliageMeshes.emplace(key, c).first;
+    }
+    g_drawnInstances = idx ? DrawnInstances(dev, vb, off, stride, idxOff, idxType) : -1;
+    if (it->second.ok) {
+        g_foliageDrawn.draws++;
+        if (g_drawnInstances < 0) g_foliageDrawn.unknown++;
+        else if (const int more = it->second.instances - g_drawnInstances; more > 0) g_foliageDrawn.partial++, g_foliageDrawn.phantom += more, g_foliageDrawn.worst = std::max(g_foliageDrawn.worst, more);
     }
     vb->Release();
     out = it->second;
@@ -7091,6 +7134,8 @@ void CorrectFoliageEye(const float (*c)[4], int count, const FoliageCrown& mesh,
         const auto& s = g_eyeAnchors.stats;
         LOG_INFO(std::format("[FoliagePlaces] {} places, longest list {}; learned {} times, {} entries walked, {} added ({} at a known place with another size, off by at most {:.4f}; {} within half a metre of one), {} times full; "
                              "asked {} times, {} entries walked, {} of the same mesh", g_eyeAnchors.Count(), s.longest, s.learns, s.walked, s.added, s.samePlaceOtherSize, s.worstScale, s.nearby, s.resets, s.asked, s.askWalked, s.askMesh));
+        LOG_INFO(std::format("[FoliagePlaces] foliage draws {}: {} draw fewer plants than the mesh holds ({} plants read that are not drawn, up to {} a draw), {} unknown; places added {}, {} of them of plants not drawn", g_foliageDrawn.draws,
+                             g_foliageDrawn.partial, g_foliageDrawn.phantom, g_foliageDrawn.worst, g_foliageDrawn.unknown, g_foliageDrawn.learned, g_foliageDrawn.phantomLearned));
         LOG_INFO(std::format("[FoliagePlaces] known by their bits {} of {}; eye {:.2f} {:.2f} {:.2f}; longest list: {}", s.known, s.learns, eye[0], eye[1], eye[2], g_eyeAnchors.Longest()));
     }
     const uint32_t meshId = FoliageMeshId(mesh);
@@ -7102,7 +7147,9 @@ void CorrectFoliageEye(const float (*c)[4], int count, const FoliageCrown& mesh,
     if (now - g_eyeChanged >= 300) { // still: the read eye is the game's; learn the places, no offset
         for (int i = 0; i < count; i++) {
             const float w[3] = {rel[i][0] + eye[0], rel[i][1] + eye[1], rel[i][2] + eye[2]};
+            const uint64_t before = g_eyeAnchors.stats.added;
             if (ApexMath::IsFinite(w[0] + w[1] + w[2])) g_eyeAnchors.Learn(meshId, scales[i], w);
+            if (g_eyeAnchors.stats.added != before) g_foliageDrawn.learned++, g_foliageDrawn.phantomLearned += g_drawnInstances >= 0 && i >= g_drawnInstances;
         }
         g_eyeOffset[0] = g_eyeOffset[1] = g_eyeOffset[2] = 0.0f;
         std::memcpy(g_eyeOffsetFor, eye, sizeof g_eyeOffsetFor);
@@ -12026,6 +12073,7 @@ void UpdateHooks() {
                 try {
                     g_curPrims = prims;
                     g_curDipBase = static_cast<UINT>(bvi), g_curDipMin = minV, g_curDipNum = numV;
+                    g_diagStart = start, g_diagType = static_cast<UINT>(type);
                     NoteSolidMesh(ctx.device,type,bvi,minV,numV,start,prims,g_curVsIsInstanced);
                     IDirect3DVertexShader9* const terrainUv = TerrainUvVs(ctx.device);
                     const D3D9Hooks::HookAction r = OnDraw(ctx.device, [&]() {
