@@ -149,12 +149,29 @@ public:
     static constexpr size_t kMax = 60000;    // learned places before starting over
 
     // A place seen while the camera is still (w: world position; mesh: the mesh's id; scale: the instance's)
+    struct Stats {
+        uint64_t learns = 0, walked = 0, added = 0, samePlaceOtherSize = 0, nearby = 0, asked = 0, askWalked = 0, askMesh = 0, resets = 0;
+        size_t longest = 0;
+        float worstScale = 0.0f;
+    };
+    mutable Stats stats;
     void Learn(uint32_t mesh, float scale, const float w[3]) {
         auto& v = m_cells[Cell(w)];
-        for (Anchor& a : v)
-            if (a.mesh == mesh && ApexMath::Fabs(a.scale - scale) < 1e-3f && Dist2(a.pos, w) < 0.05f * 0.05f) return;
-        if (m_count >= kMax) m_cells.clear(), m_count = 0;
-        m_cells[Cell(w)].push_back({mesh, scale, {w[0], w[1], w[2]}});
+        stats.learns++;
+        bool other = false, close = false;
+        for (Anchor& a : v) {
+            stats.walked++;
+            if (a.mesh != mesh) continue;
+            const float d2 = Dist2(a.pos, w), ds = ApexMath::Fabs(a.scale - scale);
+            if (ds < 1e-3f && d2 < 0.05f * 0.05f) return;
+            if (d2 < 0.05f * 0.05f) other = true, stats.worstScale = std::max(stats.worstScale, ds);
+            else if (d2 < 0.5f * 0.5f && ds < 1e-3f) close = true;
+        }
+        stats.added++, stats.samePlaceOtherSize += other, stats.nearby += close;
+        if (m_count >= kMax) m_cells.clear(), m_count = 0, stats.resets++;
+        auto& u = m_cells[Cell(w)];
+        u.push_back({mesh, scale, {w[0], w[1], w[2]}});
+        stats.longest = std::max(stats.longest, u.size());
         m_count++;
     }
     // The offset to add to the eye so the n instances (rel: c0, relative to the eye the game used; eye: the eye read) land
@@ -166,6 +183,7 @@ public:
             const float w[3] = {rel[i][0] + eye[0], rel[i][1] + eye[1], rel[i][2] + eye[2]};
             const int cx = CellOf(w[0]), cy = CellOf(w[1]), cz = CellOf(w[2]);
             float best = kMatch * kMatch;
+            stats.asked++;
             const Anchor* hit = nullptr;
             for (int x = -1; x <= 1; x++)
                 for (int y = -1; y <= 1; y++)
@@ -173,6 +191,7 @@ public:
                         const auto it = m_cells.find(Key(cx + x, cy + y, cz + z));
                         if (it == m_cells.end()) continue;
                         for (const Anchor& a : it->second) {
+                            stats.askWalked++, stats.askMesh += a.mesh == mesh;
                             if (a.mesh != mesh || ApexMath::Fabs(a.scale - scales[i]) > 1e-3f) continue;
                             const float q = Dist2(a.pos, w);
                             if (q < best) best = q, hit = &a;

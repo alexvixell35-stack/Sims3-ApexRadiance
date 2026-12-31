@@ -7085,6 +7085,13 @@ void CorrectFoliageEye(const float (*c)[4], int count, const FoliageCrown& mesh,
         std::memcpy(g_eyeLast, eye, sizeof g_eyeLast);
         g_eyeChanged = now;
     }
+    static DWORD s_statsAt = 0;
+    if (now - s_statsAt >= 15000) {
+        s_statsAt = now;
+        const auto& s = g_eyeAnchors.stats;
+        LOG_INFO(std::format("[FoliagePlaces] {} places, longest list {}; learned {} times, {} entries walked, {} added ({} at a known place with another size, off by at most {:.4f}; {} within half a metre of one), {} times full; "
+                             "asked {} times, {} entries walked, {} of the same mesh", g_eyeAnchors.Count(), s.longest, s.learns, s.walked, s.added, s.samePlaceOtherSize, s.worstScale, s.nearby, s.resets, s.asked, s.askWalked, s.askMesh));
+    }
     const uint32_t meshId = FoliageMeshId(mesh);
     float rel[9][3], scales[9];
     for (int i = 0; i < count; i++) {
