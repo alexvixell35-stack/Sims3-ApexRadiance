@@ -6877,9 +6877,10 @@ std::atomic<long> g_crownCount{0};
 constexpr float kCrownKeep = 250.0f; // m from the camera
 constexpr size_t kMaxCrowns = 8192;
 
+extern UINT g_curPrims; // (below)
 // Test build: the largest instance index the draw's own triangles use, + 1 (index buffer read once per draw range); -1 unknown
 struct FoliageDrawn { uint64_t draws = 0, partial = 0, phantom = 0, unknown = 0, learned = 0, phantomLearned = 0; int worst = 0; };
-FoliageDrawn g_foliageDrawn;
+FoliageDrawn g_diagDrawn;
 int g_drawnInstances = -1;
 int DrawnInstances(IDirect3DDevice9* dev, IDirect3DVertexBuffer9* vb, UINT off, UINT stride, WORD idxOff, BYTE idxType) {
     static std::unordered_map<uint64_t, int> s_seen;
@@ -6963,9 +6964,9 @@ bool FoliageMeshBox(IDirect3DDevice9* dev, FoliageCrown& out) {
     }
     g_drawnInstances = idx ? DrawnInstances(dev, vb, off, stride, idxOff, idxType) : -1;
     if (it->second.ok) {
-        g_foliageDrawn.draws++;
-        if (g_drawnInstances < 0) g_foliageDrawn.unknown++;
-        else if (const int more = it->second.instances - g_drawnInstances; more > 0) g_foliageDrawn.partial++, g_foliageDrawn.phantom += more, g_foliageDrawn.worst = std::max(g_foliageDrawn.worst, more);
+        g_diagDrawn.draws++;
+        if (g_drawnInstances < 0) g_diagDrawn.unknown++;
+        else if (const int more = it->second.instances - g_drawnInstances; more > 0) g_diagDrawn.partial++, g_diagDrawn.phantom += more, g_diagDrawn.worst = std::max(g_diagDrawn.worst, more);
     }
     vb->Release();
     out = it->second;
@@ -7134,8 +7135,8 @@ void CorrectFoliageEye(const float (*c)[4], int count, const FoliageCrown& mesh,
         const auto& s = g_eyeAnchors.stats;
         LOG_INFO(std::format("[FoliagePlaces] {} places, longest list {}; learned {} times, {} entries walked, {} added ({} at a known place with another size, off by at most {:.4f}; {} within half a metre of one), {} times full; "
                              "asked {} times, {} entries walked, {} of the same mesh", g_eyeAnchors.Count(), s.longest, s.learns, s.walked, s.added, s.samePlaceOtherSize, s.worstScale, s.nearby, s.resets, s.asked, s.askWalked, s.askMesh));
-        LOG_INFO(std::format("[FoliagePlaces] foliage draws {}: {} draw fewer plants than the mesh holds ({} plants read that are not drawn, up to {} a draw), {} unknown; places added {}, {} of them of plants not drawn", g_foliageDrawn.draws,
-                             g_foliageDrawn.partial, g_foliageDrawn.phantom, g_foliageDrawn.worst, g_foliageDrawn.unknown, g_foliageDrawn.learned, g_foliageDrawn.phantomLearned));
+        LOG_INFO(std::format("[FoliagePlaces] foliage draws {}: {} draw fewer plants than the mesh holds ({} plants read that are not drawn, up to {} a draw), {} unknown; places added {}, {} of them of plants not drawn", g_diagDrawn.draws,
+                             g_diagDrawn.partial, g_diagDrawn.phantom, g_diagDrawn.worst, g_diagDrawn.unknown, g_diagDrawn.learned, g_diagDrawn.phantomLearned));
         LOG_INFO(std::format("[FoliagePlaces] known by their bits {} of {}; eye {:.2f} {:.2f} {:.2f}; longest list: {}", s.known, s.learns, eye[0], eye[1], eye[2], g_eyeAnchors.Longest()));
     }
     const uint32_t meshId = FoliageMeshId(mesh);
@@ -7149,7 +7150,7 @@ void CorrectFoliageEye(const float (*c)[4], int count, const FoliageCrown& mesh,
             const float w[3] = {rel[i][0] + eye[0], rel[i][1] + eye[1], rel[i][2] + eye[2]};
             const uint64_t before = g_eyeAnchors.stats.added;
             if (ApexMath::IsFinite(w[0] + w[1] + w[2])) g_eyeAnchors.Learn(meshId, scales[i], w);
-            if (g_eyeAnchors.stats.added != before) g_foliageDrawn.learned++, g_foliageDrawn.phantomLearned += g_drawnInstances >= 0 && i >= g_drawnInstances;
+            if (g_eyeAnchors.stats.added != before) g_diagDrawn.learned++, g_diagDrawn.phantomLearned += g_drawnInstances >= 0 && i >= g_drawnInstances;
         }
         g_eyeOffset[0] = g_eyeOffset[1] = g_eyeOffset[2] = 0.0f;
         std::memcpy(g_eyeOffsetFor, eye, sizeof g_eyeOffsetFor);
