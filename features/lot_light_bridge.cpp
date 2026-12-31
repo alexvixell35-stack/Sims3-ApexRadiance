@@ -7040,7 +7040,7 @@ void CorrectFoliageEye(const float (*c)[4], int count, const FoliageCrown& mesh,
     if (now - g_eyeChanged >= 300) { // still: the read eye is the game's; learn the places, no offset
         for (int i = 0; i < count; i++) {
             const float w[3] = {rel[i][0] + eye[0], rel[i][1] + eye[1], rel[i][2] + eye[2]};
-            if (ApexMath::IsFinite(w[0] + w[1] + w[2])) g_eyeAnchors.Learn(meshId, scales[i], w);
+            if (ApexMath::IsFinite(w[0] + w[1] + w[2]) && ApexMath::IsFinite(scales[i])) g_eyeAnchors.Learn(meshId, scales[i], w);
         }
         g_eyeOffset[0] = g_eyeOffset[1] = g_eyeOffset[2] = 0.0f;
         std::memcpy(g_eyeOffsetFor, eye, sizeof g_eyeOffsetFor);

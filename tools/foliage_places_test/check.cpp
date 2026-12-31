@@ -144,6 +144,31 @@ int main(int argc, char**) {
     Check(counts, "as many places are learned");
     Check(answered > asked / 20 && answered < asked, "the questions have both answers");
 
+    { // more places than the table holds, sent twice with the same bits, and places that differ in one value only
+        const auto g = Garden(rng, 20000, 12, 60.0f);
+        Walk before;
+        FoliageVertexLamps::EyeAnchors after;
+        bool alike = true;
+        for (int pass = 0; pass < 3; pass++)
+            for (const Plant& p : g)
+                for (int k = 0; k < 4; k++) {
+                    const float w[3] = {p.pos[0], p.pos[1] * (k == 1 ? -1.0f : 1.0f), k == 1 ? -0.0f : p.pos[2]};
+                    const uint32_t mesh = k == 2 ? p.mesh ^ (rng() | 1u) : p.mesh;
+                    const float scale = k == 3 ? p.scale + 0.01f : p.scale;
+                    if (pass && k == 2) continue; // (a new mesh each time: once is enough to fill the table)
+                    before.Learn(mesh, scale, w), after.Learn(mesh, scale, w);
+                    alike &= before.Count() == after.Count();
+                }
+        const float eye[3] = {900.0f, 45.0f, -700.0f};
+        for (const Plant& p : g) {
+            const float rel[1][3] = {{p.pos[0] - eye[0] + 0.4f, p.pos[1] - eye[1], p.pos[2] - eye[2]}};
+            float a[3] = {}, b[3] = {};
+            const bool x = before.Offset(p.mesh, &p.scale, rel, 1, eye, a), y = after.Offset(p.mesh, &p.scale, rel, 1, eye, b);
+            alike &= x == y && std::memcmp(a, b, sizeof a) == 0;
+        }
+        Check(alike, "a garden larger than the table, and places that differ in one value only");
+    }
+
     Walk before; // over the limit both start over at the same place
     FoliageVertexLamps::EyeAnchors after;
     bool full = true;
