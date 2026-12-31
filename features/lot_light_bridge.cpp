@@ -9641,7 +9641,7 @@ template <typename DrawFn> bool DrawTreeSunShadow(IDirect3DDevice9* dev, DrawFn 
         FoliageCrown mesh;
         float c[81][4];
         if (FoliageMeshBox(dev, mesh) && SUCCEEDED(dev->GetVertexShaderConstantF(0, &c[0][0], 81))) {
-            CorrectFoliageEye(c, std::clamp(mesh.instances, 1, 9), mesh, eye, std::max<DWORD>(GetTickCount(), 1));
+            CorrectFoliageEye(c, std::clamp(mesh.drawn, 1, 9), mesh, eye, std::max<DWORD>(GetTickCount(), 1));
             g_treeShadowCorrected.fetch_add(1, std::memory_order_relaxed);
         }
     }
