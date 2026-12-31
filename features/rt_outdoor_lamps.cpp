@@ -566,6 +566,8 @@ struct Slot {
     uint64_t hiRules = 0; // the rules the overlay's sub-texels were drawn with
     uint64_t hiRoom0Sig = 0; // what hiRoom0 was drawn from (0: nothing drawn in it)
     uint64_t hiRoom0Of = 0;  // the map's signature without its kept rooms then (the budget's units)
+    uint64_t hiRoom0With[6] = {}; // (kKeptRoomsCheck) its inputs then, one by one, and when that was
+    DWORD hiRoom0At = 0;
     IDirect3DVertexBuffer9 *vb = nullptr, *dyn = nullptr;
     IDirect3DVertexBuffer9* dynNext = nullptr; // the other floor mask buffer: a write fills the one the last draws did not read
     IDirect3DTexture9* preblur = nullptr;
@@ -778,9 +780,9 @@ constexpr double kLongGpuMs = 25.0; // a relight frame longer than this on the G
 int g_longGpuLines = 0;
 // (the relight's GPU parts, timed by timestamps between the parts in a frame whose queries are free; the Cost line)
 // kGpKept: room 0's kept lamps' parts. Of no map: kGpOther before a map (the first: since the relight's start), kGpEnd after the last
-enum GpuPart { kGpRoom0, kGpOutdoor, kGpCompose, kGpCarry, kGpRooms, kGpHi, kGpKept, kGpOther, kGpEnd, kGpParts };
+enum GpuPart { kGpRoom0, kGpOutdoor, kGpCompose, kGpCarry, kGpRooms, kGpHi, kGpKept, kGpOther, kGpEnd, kGpCheck, kGpParts };
 constexpr const char* kGpName[kGpParts] = {"room 0's physical lamps", "outdoor lamps", "room 0's compose", "room 0's compose (a room below's top row)", "kept rooms", "sharper floors",
-                                           "room 0's kept parts", "before a map", "after the last map"};
+                                           "room 0's kept parts", "before a map", "after the last map", "the kept rooms check"};
 double g_gpuPart[kGpParts] = {};
 constexpr int kMarks = 256;
 IDirect3DQuery9* g_qMark[kMarks] = {};
@@ -2086,6 +2088,7 @@ void OnEndScene(IDirect3DDevice9* dev) {
             g_inactive = "stopped after an error (see ApexRadiance_LOG.txt)";
         });
     }
+    if constexpr (kKeptRoomsCheck) HookGuard::Try("Kept rooms check", [dev] { GpuRoomLamps::PollCheck(dev); });
     HookGuard::Try("TerrainStamps update", [] { TerrainStamps::Update(g_stampLights); });
     RebuildSwap();
     QueryPerformanceCounter(&b);
@@ -2109,6 +2112,12 @@ void OnEndScene(IDirect3DDevice9* dev) {
                                  w.frames ? w.nbMs / static_cast<double>(w.frames) : 0.0, w.frames ? w.loopMs / static_cast<double>(w.frames) : 0.0, w.partial,
                                  w.writeOnly, w.hiRoom0, w.hiKept,
                                  GpuParts(), g_inactive.empty() ? std::string() : " | inactive: " + g_inactive));
+            if constexpr (kKeptRoomsCheck) {
+                KeptCheck::Checker& c = GpuRoomLamps::Check();
+                LOG_INFO(std::format("[RtOutdoorLamps] Kept rooms check over {:.0f} s: {}; {:.2f} ms of GPU a timed frame | since the start: {}", (now - w.since) / 1000.0, c.now.Line(),
+                                     w.gpuFrames ? g_gpuPart[kGpCheck] / static_cast<double>(w.gpuFrames) : 0.0, c.all.Line()));
+                c.now = {};
+            }
         }
         if (g_option.load(std::memory_order_relaxed) && g_inSum.frames) {
             const InSum& n = g_inSum;
@@ -2163,13 +2172,14 @@ void ReadGpuTime() {
         const double d = ms(prev, t);
         prev = std::max(prev, t);
         part[g_markPart[i]] += d;
+        if (g_markPart[i] == kGpCheck) continue; // (not the relights')
         if (d > longest) longest = d, longestPart = g_markPart[i];
         if (const void* sl = g_markSlot[i]) {
             if (perSlot.empty() || perSlot.back().first != sl) perSlot.emplace_back(sl, 0.0);
             perSlot.back().second += d;
         }
     }
-    const double tail = ms(prev, t1), whole = ms(t0, t1);
+    const double tail = ms(prev, t1), whole = ms(t0, t1) - part[kGpCheck];
     part[kGpEnd] += tail;
     if (tail > longest) longest = tail, longestPart = kGpEnd;
     for (int k = 0; k < kGpParts; k++) g_gpuPart[k] += part[k];
@@ -2186,6 +2196,57 @@ void ReadGpuTime() {
     for (const auto& [sl, d] : perSlot)
         for (const auto& sp : g_slots)
             if (sp.get() == sl) sp->gpu.Add(d, sp->timedUnits), g_gpuRate.Add(d, sp->timedUnits);
+}
+
+// (kKeptRoomsCheck) room 0's sharper floor just drawn (held false: its inputs noted) or kept from its last draw: then, when it is
+// sampled, drawn again into a target of the check's own and both read back later (kept_check.h)
+struct HiInputs {
+    const std::vector<RtLampModel::Lamp>& phys;
+    const std::vector<std::array<float, 3>>&world, &row;
+    const std::vector<RtLampModel::Lamp>& outdoor;
+};
+void CheckHiRoom0(IDirect3DDevice9* dev, Slot& s, bool held, const RtLampGpu::Params& p, int w2, int h2, const RtLampGpu::KeptMapGpu& places, const HiInputs& in,
+                  const std::function<bool(IDirect3DTexture9*, std::string&)>& draw) {
+    KeptCheck::Checker& c = GpuRoomLamps::Check();
+    if (held && (c.hi.Busy() || !c.hiTurn.Take(GetTickCount()))) return;
+    KeptCheck::Hash h[6];
+    h[0].All(in.phys).All(in.world).All(in.row), h[1].All(in.outdoor);
+    if (s.pBlk) h[2].All(s.pBlk->rows);
+    h[2].Of(s.pHeader), h[3].Of(g_meshGen).Of(KeptMeshGen());
+    const float f[] = {p.thr, p.radius, p.aa, p.normalOffset, p.biasM, p.biasTexels, p.farDist, p.edgeR, p.inK};
+    const bool b[] = {p.fade, p.reachOn, p.fast, p.mask, p.maskAllGpu, p.keptX, p.physX, p.inSoft};
+    h[4].Of(f).Of(b).Of(p.inFit), h[5].Of(s.version).Of(s.vbHi).Of(s.nHi);
+    uint64_t with[6];
+    for (int i = 0; i < 6; i++) with[i] = h[i].h;
+    const DWORD now = GetTickCount();
+    if (!held) {
+        std::memcpy(s.hiRoom0With, with, sizeof with), s.hiRoom0At = now;
+        return;
+    }
+    static constexpr const char* kName[6] = {"its physical lamps", "the outdoor lamps", "the furniture table", "the occluders", "the rules", "its floor's points"};
+    IDirect3DTexture9* again = nullptr;
+    std::string err;
+    try {
+        D3DSURFACE_DESC d{};
+        KeptCheck::Area a;
+        a.kind = KeptCheck::kRoom0Hi;
+        a.what = std::format("Story {} room 0's sharper floor", s.story);
+        a.note = std::format("drawn last {:.1f} s before ({} physical and {} outdoor lamps), changed since: {}", (now - s.hiRoom0At) / 1000.0, in.phys.size(), in.outdoor.size(),
+                             KeptCheck::Changed(s.hiRoom0With, with, kName));
+        // (its places alone hold a draw: the rest of both targets is the kept one's)
+        if (SUCCEEDED(s.hiRoom0->GetLevelDesc(0, &d)) && c.hi.Make(dev, w2, h2, d.Format) &&
+            SUCCEEDED(dev->CreateTexture(w2, h2, 1, D3DUSAGE_RENDERTARGET, d.Format, D3DPOOL_DEFAULT, &again, nullptr)) && again && draw(again, err) &&
+            g_eng->CopyTexture(dev, s.hiRoom0, c.hi.Kept(), w2, h2, err) && g_eng->CopyTexture(dev, s.hiRoom0, c.hi.Full(), w2, h2, err) &&
+            g_eng->CopyPlaces(dev, places, again, c.hi.Full(), w2, h2, err)) {
+            KeptCheck::Map m;
+            m.Whole(w2, h2, std::move(a), static_cast<long>(s.nHi));
+            c.hi.Submit(dev, std::move(m), now);
+        } else
+            c.hi.Release(), c.Lost();
+    } catch (...) {
+        c.hi.Release(), c.Lost();
+    }
+    if (again) again->Release();
 }
 
 void Frame(IDirect3DDevice9* dev) {
@@ -3207,7 +3268,7 @@ void Frame(IDirect3DDevice9* dev) {
     // is 0.3-1.1 ms of CPU and under 1 ms of GPU in a recording of outdoor lamps; a drag the GPU takes draws every kept map, over
     // 400,000 points and 29 ms of GPU a round on a 13-room lot before its dense quads); every frame's work stops past its CPU or GPU
     // budget (relight_budget.h; the maps left are relit the next frames)
-    double gpuPlanned = 0, maskMs = 0, drawMs = 0, overMs = 0;
+    double gpuPlanned = 0, maskMs = 0, drawMs = 0, overMs = 0, checkMs = 0; // (checkMs: kKeptRoomsCheck's own, out of the budget)
     double maskJobsMs = 0, maskShareMs = 0, maskLockMs = 0, maskFillMs = 0; // (the floor mask's parts)
     const size_t nSlots = g_slots.size();
     if (g_rr >= nSlots) g_rr = 0;
@@ -3539,7 +3600,7 @@ void Frame(IDirect3DDevice9* dev) {
         RelightBudget::Ask ask;
         ask.first = relit == 0, ask.urgent = urgent.count(sp) != 0, ask.edited = edited.count(sp) != 0, ask.ownLampsChanged = ownLampsChanged;
         ask.dragged = dragStory >= 0 && s.story == dragStory;
-        ask.cpuMs = Ms(t0, tn), ask.plannedMs = gpuPlanned, ask.estMs = gpuEst;
+        ask.cpuMs = Ms(t0, tn) - checkMs, ask.plannedMs = gpuPlanned, ask.estMs = gpuEst;
         if (!RelightBudget::Goes(ask)) {
             if (RelightBudget::CpuFits(ask)) g_why.deferred++;
             left++; // (it keeps its last copy and stays dirty until its turn)
@@ -3837,6 +3898,15 @@ void Frame(IDirect3DDevice9* dev) {
         } else
             g_why.partial++;
         Mark(dev, kGpRooms, sp);
+        if constexpr (kKeptRoomsCheck)
+            if (ok && !s.mgr) {
+                LARGE_INTEGER k0{}, k1{};
+                QueryPerformanceCounter(&k0);
+                const bool drew = GpuRoomLamps::CheckKept(dev, *g_eng, rns[s.story].mgr, s.cls, s.m, s.game, s.copy, s.map.w, s.map.h, p);
+                QueryPerformanceCounter(&k1);
+                checkMs += Ms(k0, k1);
+                if (drew) Mark(dev, kGpCheck, nullptr);
+            }
         s.partKey = ok ? partKey : 0;
         s.scaled = ok && s.scale;
         if (ok) s.inFlags = s.scaled && !s.inRooms.empty();
@@ -3891,6 +3961,18 @@ void Frame(IDirect3DDevice9* dev) {
                     }
                     (held ? g_why.hiKept : g_why.hiRoom0)++;
                     own = s.hiRoom0Sig && g_eng->CopyPlaces(dev, places, s.hiRoom0, s.hi, w2, h2, e);
+                    if constexpr (kKeptRoomsCheck)
+                        if (own) {
+                            Mark(dev, kGpHi, sp);
+                            LARGE_INTEGER k0{}, k1{};
+                            QueryPerformanceCounter(&k0);
+                            CheckHiRoom0(dev, s, held, p, w2, h2, places, {pl, pw, prow, mine}, [&](IDirect3DTexture9* to, std::string& ce) {
+                                return physSums(hp, ce) && outdoorSums(hm, ce) && g_eng->Compose(dev, hm, nullptr, to, p, ce);
+                            });
+                            QueryPerformanceCounter(&k1);
+                            checkMs += Ms(k0, k1);
+                            Mark(dev, kGpCheck, nullptr);
+                        }
                     if (!own && !s.hiLogged)
                         s.hiLogged = true, LOG_INFO(std::format("[RtOutdoorLamps] Story {} floor map: room 0's sharper floor not drawn ({})", s.story, e));
                 }

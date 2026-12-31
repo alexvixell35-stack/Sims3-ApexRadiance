@@ -49,6 +49,7 @@
 #include "features/rt_outdoor_lamps.h"
 #include "features/lamp_reach.h"
 #include "features/phys_tiles.h"
+#include "features/kept_check.h"
 // (the harness hooks no device: the engine's vertex input mark, framework/d3d9_extra_hooks.cpp, has nothing to restore here)
 namespace ExtraHooks {
 VertexInputMark MarkVertexInput() { return {}; }
@@ -3995,6 +3996,69 @@ bool PhysKeptCheck() {
                         "(%ld left as the map under it)\n",
                         m == 1 ? "floor" : "blurred wall atlas", runs.size(), roomTexels, differ, a.size(), fromOther);
             Check(okK && differ == 0 && fromOther >= static_cast<long>(dr.restores.size()), "physical: a room copied back from the copy before room 0's compose is not its draw: " + err);
+            if (okK) { // (kept_check.h, test builds) the check finds nothing in them; a stale room planted among them, one texel, it does
+                enum { kSame, kStale, kTexel, kWide, kWideTexel, kCases };
+                const char* const caseName[] = {"as they are", "the room kept with a lamp since dimmed", "one texel one level off", "at twice the size, 16-bit floats",
+                                                "the same, one texel off"};
+                const uint32_t px = at[at.size() / 2];
+                const int tx0 = static_cast<int>(px & 0xFFFFu), ty0 = static_cast<int>(px >> 16);
+                std::vector<RtLampGpu::Engine::PhysRoom> dim = rooms;
+                for (auto& r : dim)
+                    if (!r.lamp.empty()) r.lamp[0][0] *= 0.5f;
+                for (int c = 0; c < kCases; c++) {
+                    const bool wide = c >= kWide;
+                    const int k2 = wide ? 2 : 1;
+                    KeptCheck::Job job;
+                    IDirect3DTexture9* big = nullptr;
+                    bool okC = job.Make(g_dev, k2 * w, k2 * h, wide ? D3DFMT_A16B16G16R16F : D3DFMT_A8R8G8B8);
+                    if (wide) okC = okC && SUCCEEDED(g_dev->CreateTexture(2 * w, 2 * h, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &big, nullptr));
+                    g_dev->BeginScene();
+                    if (okC && eng.Begin(g_dev)) {
+                        if (wide) {
+                            RtLampGpu::KeptMapGpu places; // (as room 0's sharper floor: its places alone taken from the other target)
+                            places.placesHi = gr.restores, places.nPlacesHi = gr.nRestores;
+                            okC = eng.Upsample(g_dev, out, big, 2 * w, 2 * h, err) && eng.CopyTexture(g_dev, big, job.Kept(), 2 * w, 2 * h, err) &&
+                                  eng.CopyTexture(g_dev, big, job.Full(), 2 * w, 2 * h, err) && eng.CopyPlaces(g_dev, places, big, job.Full(), 2 * w, 2 * h, err);
+                        } else
+                            okC = eng.CopyTexture(g_dev, out, job.Kept(), w, h, err) && eng.CopyTexture(g_dev, other, job.Full(), w, h, err) &&
+                                  eng.RelightKeptPhys(g_dev, gr, lamps.data(), tiles.data(), reinterpret_cast<const float (*)[3]>(world.data()), nL, c == kStale ? dim : rooms, prm,
+                                                      other, job.Full(), w, h, err);
+                        eng.End(g_dev);
+                    } else
+                        okC = false;
+                    g_dev->EndScene();
+                    if (okC && (c == kTexel || c == kWideTexel)) {
+                        IDirect3DSurface9* sf = nullptr;
+                        const RECT one{tx0, ty0, tx0 + 1, ty0 + 1};
+                        const uint32_t was = a[static_cast<size_t>(ty0) * w + tx0];
+                        okC = SUCCEEDED(job.Kept()->GetSurfaceLevel(0, &sf)) && sf && SUCCEEDED(g_dev->ColorFill(sf, &one, c == kTexel ? was ^ 1u : 0x00FF00FFu));
+                        if (sf) sf->Release();
+                    }
+                    KeptCheck::Map cm;
+                    if (wide) {
+                        KeptCheck::Area area;
+                        area.kind = KeptCheck::kRoom0Hi;
+                        cm.Whole(2 * w, 2 * h, area, 4L * w * h);
+                    } else {
+                        KeptCheck::Area area;
+                        area.kind = KeptCheck::kKept;
+                        cm.Begin(w, h), cm.Add(area, at);
+                    }
+                    int polls = 0, r = 0;
+                    if (okC) job.Submit(g_dev, std::move(cm), GetTickCount());
+                    while (okC && !(r = job.Poll(g_dev, GetTickCount())) && ++polls < 5000) g_dev->Present(nullptr, nullptr, nullptr, nullptr), Sleep(1);
+                    okC = okC && r == 1 && !job.Busy();
+                    const KeptCheck::Area none, &room = okC ? job.map.areas.back() : none, &rest = okC ? job.map.areas.front() : none;
+                    std::printf("  the kept rooms check, %s: %ld of %ld texels differ, largest %.2f/255, first (%d, %d); outside the room %ld of %ld; read after %d frames\n", caseName[c],
+                                room.differ, room.texels, room.largest, room.x, room.y, wide ? 0L : rest.differ, wide ? 0L : rest.texels, polls);
+                    const bool texel = c == kTexel || c == kWideTexel;
+                    okC = okC && room.texels == (wide ? 4L * w * h : roomTexels) && (wide || rest.differ == 0) &&
+                          (texel ? room.differ == 1 && room.x == tx0 && room.y == ty0 && (wide || room.largest == 1.0) : (room.differ > 0) == (c == kStale));
+                    Check(okC, std::string("the kept rooms check, ") + caseName[c] + ": " + err);
+                    job.Release();
+                    if (big) big->Release();
+                }
+            }
             gr.Release();
             if (other) other->Release();
             if (full) full->Release();

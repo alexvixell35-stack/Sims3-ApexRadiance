@@ -113,6 +113,9 @@ struct Entry {
     uint64_t drawKey = 0, drawnKey = 0;
     // (sharper floors, ComposeHi) the draw its sub-texels in the overlay were last drawn from (0: none there)
     uint64_t hiKey = 0;
+    // (kKeptRoomsCheck) the inputs of its last draw into the copy, one by one (InputsOf), and when that was
+    uint64_t drawnWith[7] = {};
+    DWORD drawnAt = 0;
 };
 // (TakeTileCost) rooms of full draws taken from the copy before room 0's compose, drawn, and of those drawn with no input changed
 uint32_t g_roomsKept = 0, g_roomsDrawn = 0, g_roomsAgain = 0;
@@ -1044,6 +1047,87 @@ bool KeepsRooms(uintptr_t mgr, int cls, int m, const IDirect3DTexture9* out, con
            });
 }
 
+namespace {
+// ---- (kKeptRoomsCheck) kept rooms against a full draw: kept_check.h ----
+KeptCheck::Checker g_check;
+std::vector<const void*> g_checkKept; // the rooms the sampled relight kept
+bool g_checkReady = false, g_checkPartial = false;
+constexpr const char* kInputName[7] = {"its lamps or their laws", "the rooms its lamps stand in", "the furniture and glass table", "the arches' bounce", "the ambient", "the rules", "the occluders"};
+// What RelightPhys reads, whether drawKey holds it or not
+void InputsOf(const Entry& e, uint64_t rules, uint64_t (&v)[7]) {
+    KeptCheck::Hash h[7];
+    h[0].All(e.lamps).All(e.lotLaws).All(e.world).All(e.physMult).All(e.physReach).All(e.lawOk);
+    for (const uintptr_t l : e.lamps) {
+        const auto at = g_lotAt.find(l);
+        const int in[2] = {at != g_lotAt.end() ? g_lot[at->second].story : -1, at != g_lotAt.end() ? g_lot[at->second].home : -1};
+        h[1].Of(in);
+    }
+    if (e.blockers) h[2].All(e.blockers->rows);
+    h[2].Of(e.blkHeader).Of(e.crossHead).Of(e.paneFirst).Of(e.paneCount).All(e.homes);
+    h[3].Of(e.bounceN);
+    if (e.bounceN) h[3].Of(e.bounceRows).Of(e.bounceHue);
+    h[4].Of(e.ambScale), h[5].Of(rules).Of(e.thr), h[6].Of(RtOutdoorLamps::KeptMeshGen());
+    for (int i = 0; i < 7; i++) v[i] = h[i].h;
+}
+void DropCheck() {
+    if (g_check.map.Busy() && !g_check.map.Submitted()) g_check.map.Release(), g_check.Lost(); // (a room of it was not drawn)
+    g_checkReady = false, g_checkKept.clear();
+}
+// Before the rooms of a relight that keeps some: when it is sampled, what they are drawn over goes into the check's target
+void StartCheck(IDirect3DDevice9* dev, RtLampGpu::Engine& eng, IDirect3DBaseTexture9* under, int w, int h) {
+    if (!under || g_check.map.Busy() || !g_check.mapTurn.Take(GetTickCount())) return;
+    std::string err;
+    if (!g_check.map.Make(dev, w, h, D3DFMT_A8R8G8B8) || !eng.CopyTexture(dev, under, g_check.map.Full(), w, h, err)) g_check.map.Release(), g_check.Lost();
+}
+} // namespace
+
+KeptCheck::Checker& Check() { return g_check; }
+void PollCheck(IDirect3DDevice9* dev) {
+    g_check.Poll(dev, GetTickCount(), [](const std::string& text) { LOG_INFO("[GpuRoomLamps] Kept rooms check: " + text); });
+}
+bool CheckKept(IDirect3DDevice9* dev, RtLampGpu::Engine& eng, uintptr_t mgr, int cls, int m, IDirect3DBaseTexture9* game, IDirect3DTexture9* out, int w, int h,
+               const RtLampGpu::Params& p) {
+    if (!g_checkReady) return DropCheck(), false;
+    g_checkReady = false;
+    // (the shadow cubes it renders, of lamps whose tile another took since, are not the relights' own)
+    uint32_t why[PhysTiles::Atlas::kWhys];
+    std::memcpy(why, g_tiles.why, sizeof why);
+    const uint32_t growths[2] = {g_tileGrowths[0], g_tileGrowths[1]};
+    std::string err;
+    try {
+        const uint64_t rules = KeptRules(p, game, w, h);
+        const DWORD now = GetTickCount();
+        KeptCheck::Map map;
+        map.Begin(w, h);
+        map.partial = g_checkPartial;
+        bool ok = true;
+        for (auto& [key, e] : g_entries) {
+            if (!e.ok || e.mgr != mgr || e.cls != cls || e.m != m) continue;
+            if (!(ok = RelightPhys(dev, eng, e, p, game, g_check.map.Full(), w, h, err))) break;
+            KeptCheck::Area a;
+            a.kind = std::find(g_checkKept.begin(), g_checkKept.end(), std::get<0>(key)) != g_checkKept.end() ? KeptCheck::kKept : KeptCheck::kDrawn;
+            if (a.kind == KeptCheck::kKept) {
+                uint64_t with[7];
+                InputsOf(e, rules, with);
+                a.what = std::format("Story {} room {} class {} {}", e.story, e.id, e.cls, kMapName[m & 3]);
+                a.note = std::format("drawn last {:.1f} s before ({} lamps, {} places left as the game's, {} relight), changed since: {}", (now - e.drawnAt) / 1000.0, e.lamps.size(),
+                                     e.gpu.nRestores, g_checkPartial ? "a partial" : "a full", KeptCheck::Changed(e.drawnWith, with, kInputName));
+            }
+            map.Add(std::move(a), e.writes);
+        }
+        if (ok && eng.CopyTexture(dev, out, g_check.map.Kept(), w, h, err)) g_check.map.Submit(dev, std::move(map), now);
+        else g_check.map.Release(), g_check.Lost();
+    } catch (...) {
+        g_check.map.Release(), g_check.Lost();
+    }
+    long cubes = 0;
+    for (int i = 0; i < PhysTiles::Atlas::kWhys; i++) cubes += static_cast<long>(g_tiles.why[i] - why[i]);
+    g_check.now.cubes += cubes, g_check.all.cubes += cubes;
+    std::memcpy(g_tiles.why, why, sizeof why);
+    g_tileGrowths[0] = growths[0], g_tileGrowths[1] = growths[1];
+    return true;
+}
+
 bool ComposeOver(IDirect3DDevice9* dev, RtLampGpu::Engine& eng, uintptr_t mgr, int cls, int m, IDirect3DBaseTexture9* game, IDirect3DTexture9* out, int w, int h,
                  const RtLampGpu::Params& p, bool partial, IDirect3DTexture9* before) {
     // a partial relight: only the rooms whose draw inputs changed (SameCopy). A full draw with `before` (the copy as it was before
@@ -1054,9 +1138,22 @@ bool ComposeOver(IDirect3DDevice9* dev, RtLampGpu::Engine& eng, uintptr_t mgr, i
     if (partial && !same) return false;
     KeptCopy::State& cs = g_copies[{mgr, cls, m}];
     bool drewAll = true;
+    if constexpr (kKeptRoomsCheck) {
+        DropCheck();
+        g_checkPartial = partial;
+        // (a partial relight draws over the copy of the game's map; a full one over room 0's compose, in `out` now)
+        if (same && std::any_of(g_entries.begin(), g_entries.end(), [&](const auto& kv) {
+                const Entry& e = kv.second;
+                return e.mgr == mgr && e.cls == cls && e.m == m && (partial ? e.ok && e.drawnKey == e.drawKey : Unchanged(e));
+            }))
+            StartCheck(dev, eng, partial ? game : out, w, h);
+    }
     for (auto& [key, e] : g_entries) {
         if (!e.ok || e.mgr != mgr || e.cls != cls || e.m != m) continue;
-        if (partial && e.drawnKey == e.drawKey) continue; // (its places hold its last draw, from the same inputs)
+        if (partial && e.drawnKey == e.drawKey) { // (its places hold its last draw, from the same inputs)
+            if constexpr (kKeptRoomsCheck) g_checkKept.push_back(std::get<0>(key));
+            continue;
+        }
         if (!partial && same && Unchanged(e)) {
             std::string err;
             RtLampGpu::KeptMapGpu restores; // (a view of its restores for CopyPlaces; not released)
@@ -1065,6 +1162,7 @@ bool ComposeOver(IDirect3DDevice9* dev, RtLampGpu::Engine& eng, uintptr_t mgr, i
                 NoteCover(e.story, {});
                 NoteDrawn(std::get<0>(key), e.version, m);
                 g_roomsKept++;
+                if constexpr (kKeptRoomsCheck) g_checkKept.push_back(std::get<0>(key));
                 continue;
             }
             if (LogAllowed())
@@ -1129,7 +1227,9 @@ bool ComposeOver(IDirect3DDevice9* dev, RtLampGpu::Engine& eng, uintptr_t mgr, i
             SelfCheck(dev, e, out, w, h);
         }
         e.drawnKey = e.drawKey;
+        if constexpr (kKeptRoomsCheck) InputsOf(e, rules, e.drawnWith), e.drawnAt = GetTickCount();
     }
+    if constexpr (kKeptRoomsCheck) g_checkReady = drewAll && !g_checkKept.empty() && g_check.map.Busy() && !g_check.map.Submitted();
     if (partial) return true;
     // (a full draw: the set it leaves, a room dropped by it out of it; the places checked again only for another set)
     bool allPhys = true;
@@ -1171,6 +1271,7 @@ int ComposeHi(IDirect3DDevice9* dev, RtLampGpu::Engine& eng, uintptr_t mgr, int 
 }
 
 void ReleaseAll() {
+    if constexpr (kKeptRoomsCheck) g_check.Release(), g_checkReady = false, g_checkKept.clear();
     g_tiles = {};
     g_tileSeen.clear();
     for (auto& [key, e] : g_entries) e.gpu.Release();

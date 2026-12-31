@@ -20,6 +20,8 @@
 #include <functional>
 #include <string>
 #include <vector>
+#include "build_flavor.h"
+#include "kept_check.h"
 
 namespace RtLampGpu {
 class Engine;
@@ -44,6 +46,13 @@ uint64_t Sig(IDirect3DDevice9* dev, uintptr_t mgr, int cls, int m);
 // rt_lamps_test; those it leaves as the game's from the game's map now, which may have been written since) instead of drawn
 bool ComposeOver(IDirect3DDevice9* dev, RtLampGpu::Engine& eng, uintptr_t mgr, int cls, int m, IDirect3DBaseTexture9* game, IDirect3DTexture9* out, int w, int h,
                  const RtLampGpu::Params& p, bool partial = false, IDirect3DTexture9* before = nullptr);
+// (test builds, kKeptRoomsCheck) right after ComposeOver, with its arguments: when it sampled this relight, the map drawn again in
+// full into a target of the check's own, both read back later (PollCheck). Nothing shown or kept changes. True when it drew
+bool CheckKept(IDirect3DDevice9* dev, RtLampGpu::Engine& eng, uintptr_t mgr, int cls, int m, IDirect3DBaseTexture9* game, IDirect3DTexture9* out, int w, int h,
+               const RtLampGpu::Params& p);
+// Once a frame: the comparisons that are ready. Its state, for room 0's sharper floor and the summary line
+void PollCheck(IDirect3DDevice9* dev);
+KeptCheck::Checker& Check();
 // Whether ComposeOver could take a room of that map from `before` (worth keeping the copy before room 0's compose)
 bool KeepsRooms(uintptr_t mgr, int cls, int m, const IDirect3DTexture9* out, const IDirect3DBaseTexture9* game, int w, int h, const RtLampGpu::Params& p);
 // (sharper floors, after ComposeOver into copy) hi (2w x 2h) = copy upsampled, each physical room's floor sub-texels over it from

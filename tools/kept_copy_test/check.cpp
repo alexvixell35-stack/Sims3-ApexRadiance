@@ -1,6 +1,9 @@
 // Offline check of kept_copy.h: synthetic story maps relit step by step as RtOutdoorLamps and GpuRoomLamps::ComposeOver do it
 // (game writes, rooms solved again, lamp edits, rooms gone and new, other rules, a new copy). After every relight the copy must be
 // the one a full draw gives, pixel for pixel; the rooms drawn are counted against the rule before (any write or solve draws all).
+// kept_check.h's comparison, which test builds run in game, reads the same maps: it must name the rooms kept with an input changed that
+// their key misses (planted), all of them and no other.
+#include "features/kept_check.h"
 #include "features/kept_copy.h"
 #include "features/phys_lamp_pick.h"
 #include <algorithm>
@@ -23,21 +26,24 @@ struct Room {
     std::vector<uint32_t> writes; // y << 16 | x
     size_t restores = 0;          // the last of them: left as the game's
     uint64_t version = 0, lamps = 0, drawn = 0;
+    uint64_t hidden = 0, hiddenDrawn = 0; // (planted) an input of the draw that the key misses
     uint64_t Key() const { return Hash(Hash(1469598103934665603ull, version), lamps) | 1; }
 };
 static size_t At(uint32_t w) { return static_cast<size_t>(w >> 16) * kW + (w & 0xFFFF); }
 static void Draw(const Room& r, uint64_t rules, const Px& game, Px& out) {
     for (size_t i = 0; i < r.writes.size(); i++)
-        out[At(r.writes[i])] = i + r.restores >= r.writes.size() ? game[At(r.writes[i])] : Hash(Hash(r.Key(), rules), r.writes[i]);
+        out[At(r.writes[i])] = i + r.restores >= r.writes.size() ? game[At(r.writes[i])] : Hash(Hash(r.Key() + r.hidden * 1099511628211ull, rules), r.writes[i]);
 }
 static void Room0(uint64_t light, const Px& game, Px& out) {
     out = game;
     for (size_t i = 0; i < out.size(); i += 3) out[i] = Hash(light, i); // (its texels lie under the rooms' places too)
 }
 // what a run leaves out, to see that the comparison finds it
-enum Skip { kNone, kNoRestores, kNoOverlap, kNoRules, kNoOut };
+enum Skip { kNone, kNoRestores, kNoOverlap, kNoRules, kNoOut, kHidden };
 struct Result {
     long relights = 0, wrong = 0, drawn = 0, drawnBefore = 0, keptAfterWrite = 0;
+    long stale = 0, misnamed = 0; // planted stale rooms kept; relights whose check names other rooms than those
+    KeptCheck::Totals check;
 };
 static Result Run(unsigned seed, int steps, Skip skip) {
     std::mt19937 rng(seed);
@@ -73,6 +79,7 @@ static Result Run(unsigned seed, int steps, Skip skip) {
         if (what == 15 && rooms.size() > 3) rooms.erase(std::next(rooms.begin(), pick(static_cast<int>(rooms.size()))));
         if (what == 16) light++;
         if (what == 17) rules++;
+        if (skip == kHidden && !rooms.empty() && pick(10) == 0) std::next(rooms.begin(), pick(static_cast<int>(rooms.size())))->second.hidden++;
         if (what == 18) out ^= 1; // (another copy: the state's says so)
         uint64_t set = 1469598103934665603ull;
         for (const auto& [id, r] : rooms) set = Hash(Hash(set, static_cast<uint64_t>(id)), r.version);
@@ -91,9 +98,17 @@ static Result Run(unsigned seed, int steps, Skip skip) {
         const Px before = tex[out];
         Room0(light, game, tex[out]);
         Px full = tex[out];
+        KeptCheck::Map cm;
+        cm.Begin(kW, kH);
+        std::vector<char> stale(1, 0);
         for (auto& [id, r] : rooms) {
             Draw(r, rules, game, full);
             const bool unchanged = r.drawn == r.Key();
+            KeptCheck::Area area;
+            area.kind = keep && unchanged ? KeptCheck::kKept : KeptCheck::kDrawn;
+            cm.Add(area, r.writes);
+            stale.push_back(keep && unchanged && r.hidden != r.hiddenDrawn);
+            r.hiddenDrawn = r.hidden;
             if (!(same && unchanged)) res.drawnBefore++;
             if (keep && unchanged) {
                 for (const uint32_t w : r.writes) tex[out][At(w)] = before[At(w)];
@@ -108,6 +123,12 @@ static Result Run(unsigned seed, int steps, Skip skip) {
         relit = true;
         res.relights++;
         res.wrong += tex[out] != full;
+        const auto bytes = [](const Px& p) { return reinterpret_cast<const uint8_t*>(p.data()); };
+        KeptCheck::Compare(cm, bytes(tex[out]), kW * 8, bytes(full), kW * 8, 8);
+        res.check.Add(cm);
+        bool named = true;
+        for (size_t i = 0; i < stale.size(); i++) res.stale += stale[i], named = named && (cm.areas[i].differ != 0) == (stale[i] != 0);
+        res.misnamed += named ? 0 : 1;
         tex[out] = full; // (each step judged alone)
     }
     return res;
@@ -134,6 +155,38 @@ int main() {
                 sum.drawnBefore, sum.keptAfterWrite);
     Check(sum.wrong == 0, "every relight is the full draw");
     Check(sum.keptAfterWrite > 0 && sum.drawn < sum.drawnBefore, "fewer rooms drawn than before");
+    { // the check test builds run in game
+        long texels = 0, differ = 0, rooms = 0, stale = 0, found = 0, misnamed = 0, control = 0;
+        for (unsigned seed = 1; seed <= 10; seed++) {
+            const Result r = Run(seed, 1000, kNone);
+            rooms += r.check.kind[KeptCheck::kKept].areas, texels += r.check.kind[KeptCheck::kKept].texels;
+            for (const KeptCheck::Sum& s : r.check.kind) differ += s.differ;
+            misnamed += r.misnamed;
+        }
+        std::printf("the check: %ld kept rooms, %ld texels compared, %ld differ\n", rooms, texels, differ);
+        Check(rooms > 0 && texels > 0 && differ == 0 && misnamed == 0, "the check finds nothing where the rule holds");
+        misnamed = 0;
+        for (unsigned seed = 1; seed <= 10; seed++) {
+            const Result r = Run(seed, 1000, kHidden);
+            stale += r.stale, found += r.check.kind[KeptCheck::kKept].areasDiffer, misnamed += r.misnamed;
+            control += r.check.kind[KeptCheck::kDrawn].differ + r.check.kind[KeptCheck::kOutside].differ;
+        }
+        std::printf("  with an input the key misses: %ld stale rooms kept, %ld found, %ld relights with another room named, %ld texels of rooms drawn or of none differ\n", stale,
+                    found, misnamed, control);
+        Check(stale > 0 && found == stale && misnamed == 0 && control == 0, "the check names every stale room and no other");
+        KeptCheck::Sampler turn;
+        int taken = 0, close = 0;
+        uint32_t lastAt = 0;
+        for (uint32_t i = 0; i < 80000; i++) // (one relight each 200 ms: the step decides; then each 10 ms: the second does)
+            if (const uint32_t at = i < 40000 ? i * 200 : 8000000 + (i - 40000) * 10; turn.Take(at)) close += taken && at - lastAt < 1000, taken++, lastAt = at;
+        std::printf("  sampled: %d of 40000 relights 200 ms apart and 40000 10 ms apart, %d within a second of the last\n", taken, close);
+        Check(taken > 4500 && taken < 6000 && close == 0, "one relight of 8 on average, one a second at most");
+        const uint16_t one = 0x3C00, less = 0x3BFF; // (1 and the half float below it)
+        uint16_t a[4] = {one, 0, 0, 0}, b[4] = {less, 0, 0, 0};
+        const uint8_t c[4] = {1, 2, 3, 250}, d[4] = {1, 5, 3, 249};
+        Check(std::fabs(KeptCheck::Levels(reinterpret_cast<uint8_t*>(a), reinterpret_cast<uint8_t*>(b), 8) - 255.0 / 2048.0) < 1e-6 && KeptCheck::Levels(c, d, 4) == 3.0,
+              "a difference in levels");
+    }
     const char* const names[] = {"", "restores", "overlap", "rules", "copy"};
     for (const Skip k : {kNoRestores, kNoOverlap, kNoRules, kNoOut}) {
         long wrong = 0;
