@@ -1,5 +1,6 @@
-// Learned foliage places (FoliageVertexLamps::EyeAnchors): the lists per mesh give the answers of the lists per cell,
-// bit for bit. The old lookup is copied below as the reference. With an argument: how long each takes in a dense bed.
+// Learned foliage places (FoliageVertexLamps::EyeAnchors): places known by their exact bits skip the cell's list, and every
+// answer stays the one of the walk, bit for bit. The old class is copied below as the reference. With an argument: how
+// long a frame of a still camera takes in a dense bed.
 #include "foliage_vertex_lamps.h"
 #include <chrono>
 #include <cstdio>
@@ -13,7 +14,7 @@ void Check(bool ok, const char* what) {
     if (!ok) g_failures++, std::printf("FAIL: %s\n", what);
 }
 
-class PerCell { // EyeAnchors before the change
+class Walk { // EyeAnchors before the change
 public:
     static constexpr float kCell = 2.0f, kMatch = 2.5f, kAgree = 0.3f;
     static constexpr size_t kMax = 60000;
@@ -98,17 +99,10 @@ std::vector<Plant> Garden(std::mt19937& rng, int plants, int meshes, float width
 }
 
 template <class T> double Time(T& a, const std::vector<Plant>& g, int rounds) {
-    const float eye[3] = {900.0f, 45.0f, -700.0f};
-    float out[3], sum = 0.0f;
     const auto t0 = std::chrono::steady_clock::now();
     for (int r = 0; r < rounds; r++)
-        for (const Plant& p : g) {
-            const float rel[1][3] = {{p.pos[0] - eye[0] + 0.1f, p.pos[1] - eye[1], p.pos[2] - eye[2]}};
-            if (a.Offset(p.mesh, &p.scale, rel, 1, eye, out)) sum += out[0];
-        }
-    const double ns = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count() / (static_cast<double>(rounds) * static_cast<double>(g.size()));
-    if (sum == 12345.0f) std::printf(" ");
-    return ns;
+        for (const Plant& p : g) a.Learn(p.mesh, p.scale, p.pos);
+    return std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count() / (static_cast<double>(rounds) * static_cast<double>(g.size()));
 }
 } // namespace
 
@@ -118,13 +112,14 @@ int main(int argc, char**) {
     bool same = true, counts = true;
     for (int town = 0; town < 60; town++) {
         const auto g = Garden(rng, 200 + static_cast<int>(rng() % 3000), 1 + static_cast<int>(rng() % 40), 10.0f + static_cast<float>(rng() % 60));
-        PerCell before;
+        Walk before;
         FoliageVertexLamps::EyeAnchors after;
         std::uniform_real_distribution<float> small(-0.06f, 0.06f), drift(-2.6f, 2.6f);
         for (int pass = 0; pass < 3; pass++)
             for (const Plant& p : g) {
                 const float w[3] = {p.pos[0] + small(rng), p.pos[1], p.pos[2] + small(rng)};
-                before.Learn(p.mesh, p.scale, w), after.Learn(p.mesh, p.scale, w);
+                for (int frame = 0; frame < 3; frame++) before.Learn(p.mesh, p.scale, w), after.Learn(p.mesh, p.scale, w);
+                counts &= before.Count() == after.Count();
             }
         counts &= before.Count() == after.Count();
         for (int q = 0; q < 4000; q++) {
@@ -145,27 +140,29 @@ int main(int argc, char**) {
             same &= x == y && std::memcmp(a, b, sizeof(a)) == 0;
         }
     }
-    Check(same, "every offset is the one of the lists per cell, bit for bit");
+    Check(same, "every offset is the one of the walk, bit for bit");
     Check(counts, "as many places are learned");
     Check(answered > asked / 20 && answered < asked, "the questions have both answers");
 
-    PerCell before; // over the limit both start over at the same place
+    Walk before; // over the limit both start over at the same place
     FoliageVertexLamps::EyeAnchors after;
     bool full = true;
     for (int i = 0; i < 130000; i++) {
         const float w[3] = {static_cast<float>(i % 400) * 0.5f, 0.0f, static_cast<float>(i / 400) * 0.5f};
         before.Learn(static_cast<uint32_t>(i % 7), 1.0f, w), after.Learn(static_cast<uint32_t>(i % 7), 1.0f, w);
+        const float first[3] = {}; // the first place again and again: after a start over it has to be learned anew
+        before.Learn(0, 1.0f, first), after.Learn(0, 1.0f, first);
         full &= before.Count() == after.Count();
     }
     Check(full && after.Count() < 60001, "the limit on learned places works as before");
     std::printf("Foliage places: %zu questions, %zu answered; %d checks, %d failures\n", asked, answered, g_checks, g_failures);
     if (argc > 1)
-        for (int meshes : {1, 10, 40}) {
-            const auto g = Garden(rng, 6000, meshes, 20.0f);
-            PerCell o;
+        for (int plants : {1000, 4000, 16000}) {
+            const auto g = Garden(rng, plants, 10, 20.0f);
+            Walk o;
             FoliageVertexLamps::EyeAnchors w;
             for (const Plant& p : g) o.Learn(p.mesh, p.scale, p.pos), w.Learn(p.mesh, p.scale, p.pos);
-            std::printf("  %2d meshes in the bed: %.0f ns a plant per cell, %.0f ns per mesh\n", meshes, Time(o, g, 30), Time(w, g, 30));
+            std::printf("  %5d plants in the bed: %.0f ns a plant with the walk, %.0f ns by their bits\n", plants, Time(o, g, 20), Time(w, g, 20));
         }
     return g_failures ? 1 : 0;
 }

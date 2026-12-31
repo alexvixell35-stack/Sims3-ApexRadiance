@@ -31,6 +31,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <unordered_map>
 #include <vector>
 #include "lamp_reach.h"
@@ -133,12 +134,11 @@ public:
 
     // A place seen while the camera is still (w: world position; mesh: the mesh's id; scale: the instance's)
     void Learn(uint32_t mesh, float scale, const float w[3]) {
-        auto& v = m_cells[Cell(w) ^ MeshBits(mesh)];
-        for (Anchor& a : v)
-            if (a.mesh == mesh && std::fabs(a.scale - scale) < 1e-3f && Dist2(a.pos, w) < 0.05f * 0.05f) return;
-        if (m_count >= kMax) m_cells.clear(), m_count = 0;
-        m_cells[Cell(w) ^ MeshBits(mesh)].push_back({mesh, scale, {w[0], w[1], w[2]}});
-        m_count++;
+        // With a still camera every draw sends the places of the last frame again: those are known without the cell's list
+        Known& k = m_known[Slot(mesh, scale, w)];
+        if (k.round == m_round && k.mesh == mesh && std::memcmp(&k.scale, &scale, sizeof scale) == 0 && std::memcmp(k.pos, w, sizeof k.pos) == 0) return;
+        LearnNew(mesh, scale, w);
+        k = {m_round, mesh, scale, {w[0], w[1], w[2]}};
     }
     // The offset to add to the eye so the n instances (rel: c0, relative to the eye the game used; eye: the eye read) land
     // on their learned places: false when none is known or they disagree
@@ -153,7 +153,7 @@ public:
             for (int x = -1; x <= 1; x++)
                 for (int y = -1; y <= 1; y++)
                     for (int z = -1; z <= 1; z++) {
-                        const auto it = m_cells.find(Key(cx + x, cy + y, cz + z) ^ MeshBits(mesh));
+                        const auto it = m_cells.find(Key(cx + x, cy + y, cz + z));
                         if (it == m_cells.end()) continue;
                         for (const Anchor& a : it->second) {
                             if (a.mesh != mesh || std::fabs(a.scale - scales[i]) > 1e-3f) continue;
@@ -180,6 +180,14 @@ public:
     size_t Count() const { return m_count; }
 
 private:
+    void LearnNew(uint32_t mesh, float scale, const float w[3]) {
+        auto& v = m_cells[Cell(w)];
+        for (Anchor& a : v)
+            if (a.mesh == mesh && std::fabs(a.scale - scale) < 1e-3f && Dist2(a.pos, w) < 0.05f * 0.05f) return;
+        if (m_count >= kMax) m_cells.clear(), m_count = 0, m_round++;
+        m_cells[Cell(w)].push_back({mesh, scale, {w[0], w[1], w[2]}});
+        m_count++;
+    }
     struct Anchor {
         uint32_t mesh;
         float scale;
@@ -194,10 +202,22 @@ private:
         return (static_cast<uint64_t>(static_cast<uint32_t>(x) & 0x1FFFFF) << 42) | (static_cast<uint64_t>(static_cast<uint32_t>(y) & 0x1FFFFF) << 21) |
                (static_cast<uint64_t>(static_cast<uint32_t>(z) & 0x1FFFFF));
     }
-    // A cell's list is kept per mesh, so a dense bed is not walked for every other plant in it. Two meshes can share a list
-    // (the mesh is still compared); one mesh's cells never do, so the places found stay the same.
-    static uint64_t MeshBits(uint32_t mesh) { return mesh * 0x9E3779B97F4A7C15ull; }
     static uint64_t Cell(const float* w) { return Key(CellOf(w[0]), CellOf(w[1]), CellOf(w[2])); }
+    // The places learned last, by their exact bits; an entry counts while its round is the current one (0 = never)
+    struct Known {
+        uint32_t round = 0, mesh = 0;
+        float scale = 0.0f, pos[3] = {};
+    };
+    static constexpr size_t kKnown = 8192;
+    static size_t Slot(uint32_t mesh, float scale, const float w[3]) {
+        uint32_t b[4];
+        std::memcpy(b, &scale, 4), std::memcpy(b + 1, w, 12);
+        uint32_t h = mesh;
+        for (uint32_t x : b) h = (h ^ x) * 0x9E3779B1u, h ^= h >> 15;
+        return h % kKnown;
+    }
+    std::vector<Known> m_known = std::vector<Known>(kKnown);
+    uint32_t m_round = 1;
     std::unordered_map<uint64_t, std::vector<Anchor>> m_cells;
     size_t m_count = 0;
 };
