@@ -32,6 +32,6 @@ inline constexpr bool kMemoryOptimizationTest = false;
 
 // Test builds only: relights that keep rooms from their last draw are sampled, drawn again in full and compared (kept_check.h)
 #ifndef APEX_KEPT_ROOMS_CHECK
-#define APEX_KEPT_ROOMS_CHECK 0
+#define APEX_KEPT_ROOMS_CHECK 1
 #endif
 inline constexpr bool kKeptRoomsCheck = APEX_KEPT_ROOMS_CHECK != 0;
