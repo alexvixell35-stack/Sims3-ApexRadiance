@@ -31,6 +31,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <format>
+#include <string>
+#include <cstring>
 #include <unordered_map>
 #include <vector>
 #include "fast_math.h"
@@ -150,14 +153,42 @@ public:
 
     // A place seen while the camera is still (w: world position; mesh: the mesh's id; scale: the instance's)
     struct Stats {
-        uint64_t learns = 0, walked = 0, added = 0, samePlaceOtherSize = 0, nearby = 0, asked = 0, askWalked = 0, askMesh = 0, resets = 0;
+        uint64_t learns = 0, known = 0, walked = 0, added = 0, samePlaceOtherSize = 0, nearby = 0, asked = 0, askWalked = 0, askMesh = 0, resets = 0;
         size_t longest = 0;
         float worstScale = 0.0f;
     };
     mutable Stats stats;
+    // The longest list now: how its entries spread over meshes, sizes and the cell
+    std::string Longest() const {
+        const std::vector<Anchor>* v = nullptr;
+        for (const auto& c : m_cells) if (!v || c.second.size() > v->size()) v = &c.second;
+        if (!v) return "none";
+        std::unordered_map<uint32_t, int> meshes;
+        std::unordered_map<int, int> sizes;
+        float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f}, s0 = 1e30f, s1 = -1e30f;
+        for (const Anchor& a : *v) {
+            meshes[a.mesh]++, sizes[static_cast<int>(a.scale * 1000.0f)]++, s0 = std::min(s0, a.scale), s1 = std::max(s1, a.scale);
+            for (int k = 0; k < 3; k++) lo[k] = std::min(lo[k], a.pos[k]), hi[k] = std::max(hi[k], a.pos[k]);
+        }
+        int top = 0;
+        uint32_t id = 0;
+        for (const auto& m : meshes) if (m.second > top) top = m.second, id = m.first;
+        std::string s = std::format("{} entries, {} meshes (the most {:08X} with {}), {} sizes {:.4f} to {:.4f}, x {:.2f}..{:.2f} y {:.2f}..{:.2f} z {:.2f}..{:.2f}; last:", v->size(), meshes.size(), id, top, sizes.size(), s0, s1, lo[0], hi[0], lo[1], hi[1], lo[2], hi[2]);
+        for (size_t i = v->size() > 6 ? v->size() - 6 : 0; i < v->size(); i++) s += std::format(" [{:08X} {:.4f} {:.3f} {:.3f} {:.3f}]", (*v)[i].mesh, (*v)[i].scale, (*v)[i].pos[0], (*v)[i].pos[1], (*v)[i].pos[2]);
+        return s;
+    }
     void Learn(uint32_t mesh, float scale, const float w[3]) {
-        auto& v = m_cells[Cell(w)];
         stats.learns++;
+        Known& k = m_known[Slot(mesh, scale, w)];
+        if (k.round == m_round && k.mesh == mesh && std::memcmp(&k.scale, &scale, sizeof scale) == 0 && std::memcmp(k.pos, w, sizeof k.pos) == 0) {
+            stats.known++;
+            return;
+        }
+        LearnNew(mesh, scale, w);
+        k = {m_round, mesh, scale, {w[0], w[1], w[2]}};
+    }
+    void LearnNew(uint32_t mesh, float scale, const float w[3]) {
+        auto& v = m_cells[Cell(w)];
         bool other = false, close = false;
         for (Anchor& a : v) {
             stats.walked++;
@@ -168,7 +199,7 @@ public:
             else if (d2 < 0.5f * 0.5f && ds < 1e-3f) close = true;
         }
         stats.added++, stats.samePlaceOtherSize += other, stats.nearby += close;
-        if (m_count >= kMax) m_cells.clear(), m_count = 0, stats.resets++;
+        if (m_count >= kMax) m_cells.clear(), m_count = 0, m_round++, stats.resets++;
         auto& u = m_cells[Cell(w)];
         u.push_back({mesh, scale, {w[0], w[1], w[2]}});
         stats.longest = std::max(stats.longest, u.size());
@@ -231,6 +262,21 @@ private:
                (static_cast<uint64_t>(static_cast<uint32_t>(z) & 0x1FFFFF));
     }
     static uint64_t Cell(const float* w) { return Key(CellOf(w[0]), CellOf(w[1]), CellOf(w[2])); }
+    // The places learned last, by their exact bits; an entry counts while its round is the current one (0 = never)
+    struct Known {
+        uint32_t round = 0, mesh = 0;
+        float scale = 0.0f, pos[3] = {};
+    };
+    static constexpr size_t kKnown = 8192;
+    static size_t Slot(uint32_t mesh, float scale, const float w[3]) {
+        uint32_t b[4];
+        std::memcpy(b, &scale, 4), std::memcpy(b + 1, w, 12);
+        uint32_t h = mesh;
+        for (uint32_t x : b) h = (h ^ x) * 0x9E3779B1u, h ^= h >> 15;
+        return h % kKnown;
+    }
+    std::vector<Known> m_known = std::vector<Known>(kKnown);
+    uint32_t m_round = 1;
     std::unordered_map<uint64_t, std::vector<Anchor>> m_cells;
     size_t m_count = 0;
 };
