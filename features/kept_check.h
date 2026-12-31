@@ -27,7 +27,7 @@ struct Area {
     Kind kind = kOutside;
     std::string what; // which room and map, for the log
     std::string note; // its last draw, and the inputs that differ from it
-    long texels = 0, differ = 0;
+    int64_t texels = 0, differ = 0;
     double largest = 0; // in levels of 255
     int x = -1, y = -1; // the first texel that differs
     uint64_t kept = 0, full = 0;
@@ -47,7 +47,7 @@ struct Map {
             if (const int x = static_cast<int>(at & 0xFFFFu), y = static_cast<int>(at >> 16); x < w && y < h) owner[static_cast<size_t>(y) * w + x] = id;
     }
     // One area alone, of `texels` texels: the others are the same in both targets
-    void Whole(int w_, int h_, Area a, long texels) {
+    void Whole(int w_, int h_, Area a, int64_t texels) {
         w = w_, h = h_, owner.clear(), a.texels = texels, areas.assign(1, std::move(a));
     }
 };
@@ -87,7 +87,8 @@ inline void Compare(Map& m, const uint8_t* kept, size_t keptPitch, const uint8_t
 
 // ---- the counts ----
 struct Sum {
-    long texels = 0, differ = 0, areas = 0, areasDiffer = 0;
+    int64_t texels = 0, differ = 0; // (32 bits are too few for the texels of a long session)
+    long areas = 0, areasDiffer = 0;
     double largest = 0;
     void Add(const Area& a) {
         areas++, areasDiffer += a.differ ? 1 : 0, texels += a.texels, differ += a.differ;
@@ -217,9 +218,11 @@ struct Checker {
     Job map, hi; // a relit map with its kept rooms; room 0's kept sharper floor
     Sampler mapTurn, hiTurn;
     Totals now, all; // since the last summary line, since the start
-    int lines = 0;   // (differing areas logged one by one: the first 20)
+    int lines = 0, otherLines = 0; // (differing areas logged one by one: the first 20 kept ones, the first 10 of the control and of no room)
+    double ms = 0; // (TakeMs) CPU time of the check inside the relights' own calls
+    double TakeMs() { return std::exchange(ms, 0.0); }
     void Lost() { now.lost++, all.lost++; }
-    // Once a frame: the jobs read back meanwhile; log(text) for each differing area, the first 20
+    // Once a frame: the jobs read back meanwhile; log(text) for each differing area, the first ones
     template <class Log> void Poll(IDirect3DDevice9* dev, uint32_t tick, Log&& log) {
         for (Job* j : {&map, &hi}) {
             const int r = j->Poll(dev, tick);
@@ -227,7 +230,7 @@ struct Checker {
             if (r <= 0) continue;
             now.Add(j->map), all.Add(j->map);
             for (const Area& a : j->map.areas)
-                if (a.differ && (a.kind == kKept || a.kind == kRoom0Hi) && lines < 20) lines++, log(Describe(a));
+                if (int& n = a.kind == kKept || a.kind == kRoom0Hi ? lines : otherLines; a.differ && n < (&n == &lines ? 20 : 10)) n++, log(Describe(a));
         }
     }
     void Release() {

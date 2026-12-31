@@ -2226,6 +2226,7 @@ void CheckHiRoom0(IDirect3DDevice9* dev, Slot& s, bool held, const RtLampGpu::Pa
     static constexpr const char* kName[6] = {"its physical lamps", "the outdoor lamps", "the furniture table", "the occluders", "the rules", "its floor's points"};
     IDirect3DTexture9* again = nullptr;
     std::string err;
+    const GpuRoomLamps::CheckTiles own;
     try {
         D3DSURFACE_DESC d{};
         KeptCheck::Area a;
@@ -3898,7 +3899,9 @@ void Frame(IDirect3DDevice9* dev) {
         } else
             g_why.partial++;
         Mark(dev, kGpRooms, sp);
-        if constexpr (kKeptRoomsCheck)
+        if constexpr (kKeptRoomsCheck) {
+            const double in = GpuRoomLamps::Check().TakeMs(); // (its part of ComposeOver)
+            checkMs += in, overMs -= in;
             if (ok && !s.mgr) {
                 LARGE_INTEGER k0{}, k1{};
                 QueryPerformanceCounter(&k0);
@@ -3907,6 +3910,7 @@ void Frame(IDirect3DDevice9* dev) {
                 checkMs += Ms(k0, k1);
                 if (drew) Mark(dev, kGpCheck, nullptr);
             }
+        }
         s.partKey = ok ? partKey : 0;
         s.scaled = ok && s.scale;
         if (ok) s.inFlags = s.scaled && !s.inRooms.empty();

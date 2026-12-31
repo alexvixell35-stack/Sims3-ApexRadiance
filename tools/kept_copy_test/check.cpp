@@ -156,20 +156,21 @@ int main() {
     Check(sum.wrong == 0, "every relight is the full draw");
     Check(sum.keptAfterWrite > 0 && sum.drawn < sum.drawnBefore, "fewer rooms drawn than before");
     { // the check test builds run in game
-        long texels = 0, differ = 0, rooms = 0, stale = 0, found = 0, misnamed = 0, control = 0;
+        int64_t texels = 0, differ = 0;
+        long rooms = 0, stale = 0, found = 0, misnamed = 0, control = 0;
         for (unsigned seed = 1; seed <= 10; seed++) {
             const Result r = Run(seed, 1000, kNone);
             rooms += r.check.kind[KeptCheck::kKept].areas, texels += r.check.kind[KeptCheck::kKept].texels;
             for (const KeptCheck::Sum& s : r.check.kind) differ += s.differ;
             misnamed += r.misnamed;
         }
-        std::printf("the check: %ld kept rooms, %ld texels compared, %ld differ\n", rooms, texels, differ);
+        std::printf("the check: %ld kept rooms, %lld texels compared, %lld differ\n", rooms, static_cast<long long>(texels), static_cast<long long>(differ));
         Check(rooms > 0 && texels > 0 && differ == 0 && misnamed == 0, "the check finds nothing where the rule holds");
         misnamed = 0;
         for (unsigned seed = 1; seed <= 10; seed++) {
             const Result r = Run(seed, 1000, kHidden);
             stale += r.stale, found += r.check.kind[KeptCheck::kKept].areasDiffer, misnamed += r.misnamed;
-            control += r.check.kind[KeptCheck::kDrawn].differ + r.check.kind[KeptCheck::kOutside].differ;
+            control += static_cast<long>(r.check.kind[KeptCheck::kDrawn].differ + r.check.kind[KeptCheck::kOutside].differ);
         }
         std::printf("  with an input the key misses: %ld stale rooms kept, %ld found, %ld relights with another room named, %ld texels of rooms drawn or of none differ\n", stale,
                     found, misnamed, control);
@@ -181,6 +182,11 @@ int main() {
             if (const uint32_t at = i < 40000 ? i * 200 : 8000000 + (i - 40000) * 10; turn.Take(at)) close += taken && at - lastAt < 1000, taken++, lastAt = at;
         std::printf("  sampled: %d of 40000 relights 200 ms apart and 40000 10 ms apart, %d within a second of the last\n", taken, close);
         Check(taken > 4500 && taken < 6000 && close == 0, "one relight of 8 on average, one a second at most");
+        KeptCheck::Totals played;
+        KeptCheck::Map big;
+        big.Whole(1024, 1024, KeptCheck::Area{}, 1024 * 1024);
+        for (int i = 0; i < 5000; i++) played.Add(big);
+        Check(played.kind[KeptCheck::kOutside].texels == 5000ll * 1024 * 1024, "the texels of 5000 maps are counted in full");
         const uint16_t one = 0x3C00, less = 0x3BFF; // (1 and the half float below it)
         uint16_t a[4] = {one, 0, 0, 0}, b[4] = {less, 0, 0, 0};
         const uint8_t c[4] = {1, 2, 3, 250}, d[4] = {1, 5, 3, 249};

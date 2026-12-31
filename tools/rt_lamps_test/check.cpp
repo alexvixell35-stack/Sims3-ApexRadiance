@@ -4049,8 +4049,9 @@ bool PhysKeptCheck() {
                     while (okC && !(r = job.Poll(g_dev, GetTickCount())) && ++polls < 5000) g_dev->Present(nullptr, nullptr, nullptr, nullptr), Sleep(1);
                     okC = okC && r == 1 && !job.Busy();
                     const KeptCheck::Area none, &room = okC ? job.map.areas.back() : none, &rest = okC ? job.map.areas.front() : none;
-                    std::printf("  the kept rooms check, %s: %ld of %ld texels differ, largest %.2f/255, first (%d, %d); outside the room %ld of %ld; read after %d frames\n", caseName[c],
-                                room.differ, room.texels, room.largest, room.x, room.y, wide ? 0L : rest.differ, wide ? 0L : rest.texels, polls);
+                    std::printf("  the kept rooms check, %s: %lld of %lld texels differ, largest %.2f/255, first (%d, %d); outside the room %lld of %lld; read after %d frames\n", caseName[c],
+                                static_cast<long long>(room.differ), static_cast<long long>(room.texels), room.largest, room.x, room.y, wide ? 0ll : static_cast<long long>(rest.differ),
+                                wide ? 0ll : static_cast<long long>(rest.texels), polls);
                     const bool texel = c == kTexel || c == kWideTexel;
                     okC = okC && room.texels == (wide ? 4L * w * h : roomTexels) && (wide || rest.differ == 0) &&
                           (texel ? room.differ == 1 && room.x == tx0 && room.y == ty0 && (wide || room.largest == 1.0) : (room.differ > 0) == (c == kStale));

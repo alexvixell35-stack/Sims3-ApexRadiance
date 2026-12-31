@@ -53,6 +53,14 @@ bool CheckKept(IDirect3DDevice9* dev, RtLampGpu::Engine& eng, uintptr_t mgr, int
 // Once a frame: the comparisons that are ready. Its state, for room 0's sharper floor and the summary line
 void PollCheck(IDirect3DDevice9* dev);
 KeptCheck::Checker& Check();
+// While it lives, the shadow cubes rendered are the check's (Totals::cubes), not the relights' (TakeTileCost)
+struct CheckTiles {
+    uint32_t why[4], growths[2];
+    CheckTiles();
+    ~CheckTiles();
+    CheckTiles(const CheckTiles&) = delete;
+    CheckTiles& operator=(const CheckTiles&) = delete;
+};
 // Whether ComposeOver could take a room of that map from `before` (worth keeping the copy before room 0's compose)
 bool KeepsRooms(uintptr_t mgr, int cls, int m, const IDirect3DTexture9* out, const IDirect3DBaseTexture9* game, int w, int h, const RtLampGpu::Params& p);
 // (sharper floors, after ComposeOver into copy) hi (2w x 2h) = copy upsampled, each physical room's floor sub-texels over it from

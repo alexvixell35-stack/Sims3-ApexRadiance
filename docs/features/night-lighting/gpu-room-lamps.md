@@ -859,8 +859,8 @@ No failure stops the GPU's light for good. Each case below used to last until a 
   into a target of the check's own (`GpuRoomLamps::CheckKept`). Room 0's kept sharper floor has its own turn. Both maps are read
   back some frames later and compared bit for bit. A "Kept rooms check" line follows each Cost line: maps, rooms and texels compared,
   texels that differ, the largest difference, and as a control the rooms drawn twice from the same inputs. The first 20 differing
-  rooms are logged with the inputs that changed since their last draw. The check's draws are outside the budget and the relights'
-  times. Not compared: the kept rooms' own sharper floors; the shadow tiles are shared by both draws, so a stale tile would show in
+  rooms are logged with the inputs that changed since their last draw, the first 10 differing areas of the control or of no room
+  too. The check's draws are outside the budget and the relights' times, but for one copy of the map on the GPU. Not compared: the kept rooms' own sharper floors; the shadow tiles are shared by both draws, so a stale tile would show in
   both. Checked offline with stale rooms planted (`tools/kept_copy_test`) and on a device (`tools/rt_lamps_test`).
 - **Area lights**: `WorldLaw` reads +0x170, +0x190, +0x180, +0x1A0 and +0x1A4 for types 9 and 10 (`ReadLamp`, `ToLaw`,
   `GpuLampLaw::AreaShape`, after the reach).

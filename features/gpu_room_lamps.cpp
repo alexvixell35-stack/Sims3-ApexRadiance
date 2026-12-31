@@ -1052,6 +1052,16 @@ namespace {
 KeptCheck::Checker g_check;
 std::vector<const void*> g_checkKept; // the rooms the sampled relight kept
 bool g_checkReady = false, g_checkPartial = false;
+// The check's CPU time inside ComposeOver, for the caller to leave out of the relights' budget (Checker::TakeMs)
+struct CheckClock {
+    LARGE_INTEGER t0{};
+    CheckClock() { QueryPerformanceCounter(&t0); }
+    ~CheckClock() {
+        LARGE_INTEGER t1{};
+        QueryPerformanceCounter(&t1);
+        g_check.ms += MsSince(t0, t1);
+    }
+};
 constexpr const char* kInputName[7] = {"its lamps or their laws", "the rooms its lamps stand in", "the furniture and glass table", "the arches' bounce", "the ambient", "the rules", "the occluders"};
 // What RelightPhys reads, whether drawKey holds it or not
 void InputsOf(const Entry& e, uint64_t rules, uint64_t (&v)[7]) {
@@ -1082,6 +1092,16 @@ void StartCheck(IDirect3DDevice9* dev, RtLampGpu::Engine& eng, IDirect3DBaseText
 } // namespace
 
 KeptCheck::Checker& Check() { return g_check; }
+CheckTiles::CheckTiles() {
+    static_assert(std::size(decltype(why){}) == PhysTiles::Atlas::kWhys);
+    std::memcpy(why, g_tiles.why, sizeof why), std::memcpy(growths, g_tileGrowths, sizeof growths);
+}
+CheckTiles::~CheckTiles() {
+    long cubes = 0;
+    for (int i = 0; i < PhysTiles::Atlas::kWhys; i++) cubes += static_cast<long>(g_tiles.why[i] - why[i]);
+    g_check.now.cubes += cubes, g_check.all.cubes += cubes;
+    std::memcpy(g_tiles.why, why, sizeof why), std::memcpy(g_tileGrowths, growths, sizeof growths);
+}
 void PollCheck(IDirect3DDevice9* dev) {
     g_check.Poll(dev, GetTickCount(), [](const std::string& text) { LOG_INFO("[GpuRoomLamps] Kept rooms check: " + text); });
 }
@@ -1089,10 +1109,7 @@ bool CheckKept(IDirect3DDevice9* dev, RtLampGpu::Engine& eng, uintptr_t mgr, int
                const RtLampGpu::Params& p) {
     if (!g_checkReady) return DropCheck(), false;
     g_checkReady = false;
-    // (the shadow cubes it renders, of lamps whose tile another took since, are not the relights' own)
-    uint32_t why[PhysTiles::Atlas::kWhys];
-    std::memcpy(why, g_tiles.why, sizeof why);
-    const uint32_t growths[2] = {g_tileGrowths[0], g_tileGrowths[1]};
+    const CheckTiles own;
     std::string err;
     try {
         const uint64_t rules = KeptRules(p, game, w, h);
@@ -1100,16 +1117,21 @@ bool CheckKept(IDirect3DDevice9* dev, RtLampGpu::Engine& eng, uintptr_t mgr, int
         KeptCheck::Map map;
         map.Begin(w, h);
         map.partial = g_checkPartial;
+        // (one that differs: a room's draw writes a place that its `writes` lack, so it is not taken from the copy with the room; in a
+        // partial relight, which leaves them as they were, the game's map may have changed there instead)
+        map.areas[0].what = std::format("Class {} {}, the texels of no room", cls, kMapName[m & 3]);
+        map.areas[0].note = g_checkPartial ? "written by a room's draw outside its places, or the game's map changed" : "written by a room's draw outside its places";
         bool ok = true;
         for (auto& [key, e] : g_entries) {
             if (!e.ok || e.mgr != mgr || e.cls != cls || e.m != m) continue;
             if (!(ok = RelightPhys(dev, eng, e, p, game, g_check.map.Full(), w, h, err))) break;
             KeptCheck::Area a;
             a.kind = std::find(g_checkKept.begin(), g_checkKept.end(), std::get<0>(key)) != g_checkKept.end() ? KeptCheck::kKept : KeptCheck::kDrawn;
+            a.what = std::format("Story {} room {} class {} {}", e.story, e.id, e.cls, kMapName[m & 3]);
+            a.note = "the control, drawn twice in this frame";
             if (a.kind == KeptCheck::kKept) {
                 uint64_t with[7];
                 InputsOf(e, rules, with);
-                a.what = std::format("Story {} room {} class {} {}", e.story, e.id, e.cls, kMapName[m & 3]);
                 a.note = std::format("drawn last {:.1f} s before ({} lamps, {} places left as the game's, {} relight), changed since: {}", (now - e.drawnAt) / 1000.0, e.lamps.size(),
                                      e.gpu.nRestores, g_checkPartial ? "a partial" : "a full", KeptCheck::Changed(e.drawnWith, with, kInputName));
             }
@@ -1120,11 +1142,6 @@ bool CheckKept(IDirect3DDevice9* dev, RtLampGpu::Engine& eng, uintptr_t mgr, int
     } catch (...) {
         g_check.map.Release(), g_check.Lost();
     }
-    long cubes = 0;
-    for (int i = 0; i < PhysTiles::Atlas::kWhys; i++) cubes += static_cast<long>(g_tiles.why[i] - why[i]);
-    g_check.now.cubes += cubes, g_check.all.cubes += cubes;
-    std::memcpy(g_tiles.why, why, sizeof why);
-    g_tileGrowths[0] = growths[0], g_tileGrowths[1] = growths[1];
     return true;
 }
 
@@ -1139,6 +1156,7 @@ bool ComposeOver(IDirect3DDevice9* dev, RtLampGpu::Engine& eng, uintptr_t mgr, i
     KeptCopy::State& cs = g_copies[{mgr, cls, m}];
     bool drewAll = true;
     if constexpr (kKeptRoomsCheck) {
+        const CheckClock clock;
         DropCheck();
         g_checkPartial = partial;
         // (a partial relight draws over the copy of the game's map; a full one over room 0's compose, in `out` now)
@@ -1227,7 +1245,10 @@ bool ComposeOver(IDirect3DDevice9* dev, RtLampGpu::Engine& eng, uintptr_t mgr, i
             SelfCheck(dev, e, out, w, h);
         }
         e.drawnKey = e.drawKey;
-        if constexpr (kKeptRoomsCheck) InputsOf(e, rules, e.drawnWith), e.drawnAt = GetTickCount();
+        if constexpr (kKeptRoomsCheck) {
+            const CheckClock clock;
+            InputsOf(e, rules, e.drawnWith), e.drawnAt = GetTickCount();
+        }
     }
     if constexpr (kKeptRoomsCheck) g_checkReady = drewAll && !g_checkKept.empty() && g_check.map.Busy() && !g_check.map.Submitted();
     if (partial) return true;
