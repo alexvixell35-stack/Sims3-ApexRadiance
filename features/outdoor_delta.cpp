@@ -524,7 +524,7 @@ struct LightNow {
     float head[3] = {}, range = 0.0f, intensity = 0.0f, esum = 0.0f, spill = 1.0f;
 };
 using LightPos_t = void*(__thiscall*)(void* light, float* out);
-inline void Mix(uint64_t& h, uint32_t v) { h = (h ^ v) * 1099511628211ull; }
+inline void Mix(uint64_t& h, uint32_t v) { h = ApexMath::MulFnv64(h ^ v); }
 uintptr_t LightPosFn() { return GameAddr::Get(GameAddr::Id::LightPos); }
 bool ReadLight(uintptr_t L, LightNow& r) {
     if (!L) return false;

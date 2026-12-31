@@ -64,6 +64,14 @@ __forceinline float Hypot(float x, float y) {
     const double s = static_cast<double>(x) * x + static_cast<double>(y) * y;
     return static_cast<float>(_mm_cvtsd_f64(_mm_sqrt_sd(_mm_setzero_pd(), _mm_set_sd(s))));
 }
+// == h * 1099511628211, the 64-bit FNV prime: a 32-bit build makes that product with a call to the CRT's __allmul. The prime is
+// 2^40 + 0x1B3, so two 32-bit multiplies and a shift give the same 64 bits.
+__forceinline uint64_t MulFnv64(uint64_t h) {
+    const uint32_t lo = static_cast<uint32_t>(h), hi = static_cast<uint32_t>(h >> 32);
+    const uint64_t low = static_cast<uint64_t>(lo) * 0x1B3u;
+    const uint32_t top = static_cast<uint32_t>(low >> 32) + hi * 0x1B3u + (lo << 8);
+    return (static_cast<uint64_t>(top) << 32) | static_cast<uint32_t>(low);
+}
 // Only for float: a double or integer argument would be narrowed (or promoted) and give other results than std::
 template <typename T> float Floor(T) = delete;
 template <typename T> float Ceil(T) = delete;

@@ -2364,7 +2364,7 @@ const BYTE* Take(IDirect3DVertexBuffer9* vb, const void* p, UINT n, bool locked)
 // Every byte of an instance stream (FNV-1a, 32 bits at a time): a fence group's key with its mesh (NoteFenceGroup)
 bool HashInstanceBytes(const BYTE* p, UINT bytes, uint64_t& h) {
     __try {
-        for (UINT i = 0; i + 4 <= bytes; i += 4) h = (h ^ *reinterpret_cast<const uint32_t*>(p + i)) * 1099511628211ull;
+        for (UINT i = 0; i + 4 <= bytes; i += 4) h = ApexMath::MulFnv64(h ^ *reinterpret_cast<const uint32_t*>(p + i));
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -5882,7 +5882,7 @@ bool HashInstancePositions(const BYTE* p, UINT count, UINT stride, uint64_t& key
         uint64_t h = 1469598103934665603ull ^ (static_cast<uint64_t>(count) << 20) ^ stride;
         for (UINT i = 0; i < count; i++) {
             const uint32_t* v = reinterpret_cast<const uint32_t*>(p + static_cast<size_t>(i) * stride);
-            for (int k = 0; k < 3; k++) h = (h ^ v[k]) * 1099511628211ull;
+            for (int k = 0; k < 3; k++) h = ApexMath::MulFnv64(h ^ v[k]);
         }
         key = h;
         return true;

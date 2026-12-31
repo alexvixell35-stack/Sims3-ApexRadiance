@@ -30,6 +30,7 @@
 #define NOMINMAX
 #endif
 #include "lightmap_smooth.h"
+#include "fast_math.h"
 #include "d3d9_hooks.h"
 #include "apex_log.h"
 #include "hook_guard.h"
@@ -336,7 +337,7 @@ uint64_t HashRows(const uint8_t* base, int pitch) {
         for (int i = 0; i < kPitch; i += 8) {
             uint64_t w;
             std::memcpy(&w, row + i, 8);
-            h = (h ^ w) * 1099511628211ull;
+            h = ApexMath::MulFnv64(h ^ w);
             h ^= h >> 29;
         }
     }
